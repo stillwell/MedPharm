@@ -21,7 +21,7 @@
                 <h2 class="mb-1">{{ thread.subject }}</h2>
                 <small class="text-muted">
                     With {{ thread.provider_name or 'your care team' }}
-                    &middot; Opened {{ thread.created_at }}
+                    &middot; Opened {{ thread.created_at | dt }}
                 </small>
             </div>
             {% if thread.is_closed %}
@@ -38,7 +38,7 @@
                     <i class="fas fa-{{ 'user' if is_me else 'user-md' }} me-1"></i>
                     {{ 'You' if is_me else 'Care Team' }}
                 </strong>
-                <small class="text-muted">{{ m.sent_at }}</small>
+                <small class="text-muted">{{ m.sent_at | dt }}</small>
             </div>
             <div style="white-space: pre-wrap;">{{ m.body }}</div>
         </div>

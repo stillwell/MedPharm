@@ -20,7 +20,8 @@ if ! python3 -c "import flask_cors" 2>/dev/null; then
 fi
 
 # Set defaults for development
-export MEDPHARM_DB_PATH="${SCRIPT_DIR}/data/medpharm.db"
+# MEDPHARM_DB_PATH: if unset, the same default as the desktop app and portal
+# (database/paths.py), so all three share one database.
 export MEDPHARM_DEBUG=${MEDPHARM_DEBUG:-false}
 # MEDPHARM_JWT_SECRET: if unset, the API generates a random one in data/ on first run.
 export MEDPHARM_PORT=${MEDPHARM_PORT:-8080}

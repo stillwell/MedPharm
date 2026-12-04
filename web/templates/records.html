@@ -51,7 +51,7 @@
                     </span>
                     <h5 class="d-inline">{{ record.title }}</h5>
                 </div>
-                <small class="text-muted">{{ record.record_date }}</small>
+                <small class="text-muted">{{ record.record_date | dt }}</small>
             </div>
             <small class="text-muted d-block mb-2">Provider: {{ record.provider }}</small>
             <div class="record-content mt-2">

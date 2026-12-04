@@ -59,9 +59,12 @@ class DashboardWidget(QWidget):
         subtitle.setObjectName("subheading")
         self.main_layout.addWidget(subtitle)
 
-        # KPI Cards
-        self.kpi_layout = QHBoxLayout()
+        # KPI Cards: one row of six when there is room, otherwise two rows
+        # of three (see resizeEvent), so no card is cut off on narrower
+        # screens such as 1600px or the 1400px minimum window width.
+        self.kpi_layout = QGridLayout()
         self.kpi_layout.setSpacing(16)
+        self._kpi_columns = 0
         self.kpi_cards = {}
         kpi_defs = [
             ("patient_count", "Total Patients", "#00BCD4"),
@@ -74,7 +77,7 @@ class DashboardWidget(QWidget):
         for key, label, color in kpi_defs:
             card = self._create_kpi_card(label, "0", color)
             self.kpi_cards[key] = card
-            self.kpi_layout.addWidget(card["frame"])
+        self._arrange_kpi_cards(len(self.kpi_cards))
 
         self.main_layout.addLayout(self.kpi_layout)
 
@@ -126,6 +129,30 @@ class DashboardWidget(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)
+
+    def _arrange_kpi_cards(self, columns: int):
+        if columns == self._kpi_columns:
+            return
+        for card in self.kpi_cards.values():
+            self.kpi_layout.removeWidget(card["frame"])
+        for c in range(len(self.kpi_cards)):
+            self.kpi_layout.setColumnStretch(c, 1 if c < columns else 0)
+        for i, card in enumerate(self.kpi_cards.values()):
+            self.kpi_layout.addWidget(card["frame"], i // columns, i % columns)
+        self._kpi_columns = columns
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        frames = [c["frame"] for c in self.kpi_cards.values()]
+        if not frames:
+            return
+        margins = self.main_layout.contentsMargins()
+        available = self.width() - margins.left() - margins.right()
+        spacing = self.kpi_layout.horizontalSpacing()
+        one_row = sum(max(f.minimumSizeHint().width(), f.minimumWidth())
+                      for f in frames) + spacing * (len(frames) - 1)
+        half = (len(frames) + 1) // 2
+        self._arrange_kpi_cards(len(frames) if one_row <= available else half)
 
     def _create_kpi_card(self, label, value, color):
         frame = QFrame()

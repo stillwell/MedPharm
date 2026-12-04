@@ -31,6 +31,7 @@ from flask import (
 from werkzeug.security import generate_password_hash
 
 from security.csrf import csrf_required
+from security.rate_limit import AppScopedLimiter, flask_rate_limit, login_rate_capacity
 from security.lockout import LockoutTracker, AccountLockedError
 from security.passwords import validate_password, PasswordPolicy, PasswordPolicyError
 
@@ -38,6 +39,23 @@ portal_bp = Blueprint("portal", __name__)
 
 
 _lockout_tracker: LockoutTracker | None = None
+
+_auth_limiter = AppScopedLimiter()
+
+
+def _rate_limit_posts(scope: str):
+    """Rate-limit form submissions per client IP; page loads are not counted."""
+    def decorator(fn):
+        limited = flask_rate_limit(_auth_limiter, scope=scope,
+                                   capacity=login_rate_capacity(),
+                                   window_seconds=60)(fn)
+
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            handler = limited if request.method == "POST" else fn
+            return handler(*args, **kwargs)
+        return wrapper
+    return decorator
 
 
 def _get_lockout() -> LockoutTracker:
@@ -69,6 +87,7 @@ def login_required(f):
 # ── Auth ───────────────────────────────────────────────────────────────────────
 
 @portal_bp.route("/login", methods=["GET", "POST"])
+@_rate_limit_posts("portal-login")
 @csrf_required
 def login():
     if request.method == "POST":
@@ -128,6 +147,7 @@ def logout():
 
 
 @portal_bp.route("/register", methods=["GET", "POST"])
+@_rate_limit_posts("portal-register")
 @csrf_required
 def register():
     if request.method == "POST":
@@ -168,12 +188,16 @@ def register():
             flash("Could not verify your identity. Please contact the office.", "danger")
             return render_template("register.html")
 
+        if g.db_manager.portal_username_taken(username):
+            flash("That username is taken. Please choose another.", "danger")
+            return render_template("register.html")
         try:
             g.db_manager.create_portal_account(patient_id, username, password, email)
             flash("Account created! You can now log in.", "success")
             return redirect(url_for("portal.login"))
-        except Exception as e:
-            flash(f"Registration failed: {e}", "danger")
+        except Exception:
+            current_app.logger.exception("Portal registration failed")
+            flash("Registration failed. The username may already be taken.", "danger")
     return render_template("register.html")
 
 
@@ -188,7 +212,7 @@ def dashboard():
     invoices = g.db_manager.get_patient_invoices(patient_id)
     outstanding = sum(inv["balance_due"] for inv in invoices if inv["status"] in ("sent", "partial", "overdue"))
     appointments = g.db_manager.get_appointments(patient_id=patient_id)
-    upcoming = [a for a in appointments if a["status"] in ("scheduled", "confirmed")]
+    upcoming, _ = g.db_manager.split_upcoming(appointments)
     return render_template("dashboard.html",
         active_prescriptions=active_rx,
         outstanding_balance=outstanding,
@@ -266,7 +290,11 @@ def pay_bill(invoice_id):
     if request.method == "POST":
         try:
             amount = float(request.form.get("amount", 0))
-            method = request.form.get("payment_method", "credit_card")
+            method = g.db_manager.patient_payment_method(
+                request.form.get("payment_method", "credit_card"))
+            if not method:
+                flash("Please pay by card or bank transfer.", "danger")
+                return render_template("pay.html", invoice=inv)
             if amount <= 0 or amount > inv["balance_due"]:
                 flash("Invalid payment amount.", "danger")
                 return render_template("pay.html", invoice=inv)
@@ -279,8 +307,9 @@ def pay_bill(invoice_id):
             )
             flash(f"Payment of ${amount:.2f} processed successfully!", "success")
             return redirect(url_for("portal.billing"))
-        except Exception as e:
-            flash(f"Payment failed: {e}", "danger")
+        except Exception:
+            current_app.logger.exception("Portal payment failed")
+            flash("Payment failed. Please try again or contact the office.", "danger")
 
     return render_template("pay.html", invoice=inv)
 
@@ -310,8 +339,7 @@ def records():
 def appointments():
     patient_id = session["patient_id"]
     all_appts = g.db_manager.get_appointments(patient_id=patient_id)
-    upcoming = [a for a in all_appts if a["status"] in ("scheduled", "confirmed")]
-    past = [a for a in all_appts if a["status"] in ("completed", "cancelled", "no_show")]
+    upcoming, past = g.db_manager.split_upcoming(all_appts)
     return render_template("appointments.html", upcoming=upcoming, past=past)
 
 
@@ -328,7 +356,7 @@ def medications():
             for item in rx.get("items", []):
                 med = g.db_manager.get_medication(item["medication_id"])
                 if med:
-                    active_meds.append({**item, **med, "prescriber_name": rx["prescriber_name"]})
+                    active_meds.append({**med, **item, "prescriber_name": rx["prescriber_name"]})
     return render_template("medications.html", medications=active_meds)
 
 

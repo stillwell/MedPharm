@@ -22,7 +22,10 @@ Patient portal for prescription viewing, bill pay, and record access.
 """
 
 import logging
+
+from security.log_redaction import install_phi_redaction_filter
 import os
+from datetime import datetime
 from flask import Flask, redirect, url_for, session, g, render_template
 
 from security import (
@@ -35,12 +38,27 @@ from security import (
 from web.routes import portal_bp
 
 
+_REDACTION_INSTALLED = False
+
+
+def _install_log_redaction(app):
+    """Scrub PHI (names, SSNs, emails, phone numbers ...) from log records,
+    once per process for the root logger and once for this app's logger."""
+    global _REDACTION_INSTALLED
+    if not _REDACTION_INSTALLED:
+        install_phi_redaction_filter(logging.getLogger(),
+                                     also_handlers=logging.getLogger().handlers)
+        _REDACTION_INSTALLED = True
+    install_phi_redaction_filter(app.logger, also_handlers=app.logger.handlers)
+
+
 def create_app(db_manager):
     app = Flask(__name__,
                 template_folder=os.path.join(os.path.dirname(__file__), "templates"),
                 static_folder=os.path.join(os.path.dirname(__file__), "static"))
 
     cfg = load_security_config()
+    _install_log_redaction(app)
     app.secret_key = cfg.flask_secret
     app.config["DB_MANAGER"] = db_manager
     app.config["SECURITY_CONFIG"] = cfg
@@ -70,6 +88,20 @@ def create_app(db_manager):
             "patient_name": session.get("patient_name", ""),
             "csrf_token": generate_csrf_token,
         }
+
+    @app.template_filter("dt")
+    def format_datetime(value):
+        """Show an ISO timestamp as e.g. "Dec 5, 2026, 9:00 AM". Dates and
+        anything that isn't a timestamp pass through unchanged."""
+        if isinstance(value, str) and "T" in value:
+            try:
+                value = datetime.fromisoformat(value)
+            except ValueError:
+                return value
+        if isinstance(value, datetime):
+            return (f"{value:%b} {value.day}, {value.year}, "
+                    f"{value.hour % 12 or 12}:{value:%M} {'AM' if value.hour < 12 else 'PM'}")
+        return value if value is not None else ""
 
     app.register_blueprint(portal_bp)
 

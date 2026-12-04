@@ -52,7 +52,7 @@
                             &middot; {{ t.message_count }} message{{ '' if t.message_count == 1 else 's' }}
                         </small>
                     </div>
-                    <small class="text-muted">{{ t.last_message_at or '-' }}</small>
+                    <small class="text-muted">{{ (t.last_message_at | dt) or '-' }}</small>
                 </div>
             </div>
         </a>

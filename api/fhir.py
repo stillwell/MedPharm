@@ -39,6 +39,7 @@ def _utcnow_date() -> str:
     """Today's ISO-8601 date in UTC."""
     return datetime.now(timezone.utc).date().isoformat()
 from security.phi import PHIAccessReason
+from database.models import fahrenheit_to_celsius, pounds_to_kg
 
 
 fhir_bp = Blueprint("fhir", __name__, url_prefix="/fhir")
@@ -168,7 +169,7 @@ def _patient_resource(p: dict) -> dict:
         "name": name,
         "telecom": telecom,
         "gender": gender_map.get((p.get("gender") or "").lower(), "unknown"),
-        "birthDate": p.get("date_of_birth"),
+        "birthDate": p.get("dob"),
         "address": address,
     }
 
@@ -297,10 +298,11 @@ def _observation_vitals(patient_id: int, v: dict) -> list[dict]:
         })
     for res in filter(None, [
         panel("hr", "Heart rate", v.get("heart_rate"), "/min", "8867-4"),
-        panel("temp", "Body temperature", v.get("temperature"), "Cel", "8310-5"),
+        # Stored as degF and lb (models.Vital); FHIR gets SI units.
+        panel("temp", "Body temperature", fahrenheit_to_celsius(v.get("temperature")), "Cel", "8310-5"),
         panel("resp", "Respiratory rate", v.get("respiratory_rate"), "/min", "9279-1"),
         panel("spo2", "Oxygen saturation", v.get("oxygen_saturation"), "%", "59408-5"),
-        panel("weight", "Body weight", v.get("weight"), "kg", "29463-7"),
+        panel("weight", "Body weight", pounds_to_kg(v.get("weight")), "kg", "29463-7"),
         panel("height", "Body height", v.get("height"), "cm", "8302-2"),
         panel("bmi", "Body mass index", v.get("bmi"), "kg/m2", "39156-5"),
     ]):

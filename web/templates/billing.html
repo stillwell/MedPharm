@@ -97,7 +97,7 @@
                         <td class="text-success fw-bold">${{ "%.2f"|format(p.amount) }}</td>
                         <td><i class="fas fa-{{ {'credit_card':'credit-card','debit_card':'credit-card','cash':'money-bill','check':'money-check','insurance':'shield-alt','online':'globe'}[p.payment_method] }} me-1"></i>{{ p.payment_method | replace('_', ' ') | title }}</td>
                         <td><code>{{ p.transaction_reference }}</code></td>
-                        <td>{{ p.payment_date }}</td>
+                        <td>{{ p.payment_date | dt }}</td>
                         <td><span class="badge bg-{{ 'success' if p.status == 'completed' else 'warning' }}">{{ p.status | title }}</span></td>
                     </tr>
                     {% endfor %}

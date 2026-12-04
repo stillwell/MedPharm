@@ -24,12 +24,42 @@ JSON API endpoints for Android and mobile clients.
 from flask import Blueprint, request, jsonify, g, current_app
 
 from api.auth import (
-    create_token, decode_token,
-    token_required, patient_required, staff_required
+    create_token, decode_token, account_is_active,
+    token_required, patient_required, staff_required, roles_required
 )
+from database.models import CLAIM_ADJUDICATOR_ROLES
+from database.db_manager import ClaimAlreadyOpenError
 from security.lockout import LockoutTracker, AccountLockedError
+from security.phi import log_phi_access, PHIAccessReason
+from security.rate_limit import AppScopedLimiter, flask_rate_limit, login_rate_capacity
+from security.totp import verify_totp_code
+from security.encryption import decrypt_field
 
 api_bp = Blueprint("api", __name__, url_prefix="/api/v1")
+
+_auth_limiter = AppScopedLimiter()
+
+
+def _auth_rate_limit(scope: str):
+    return flask_rate_limit(_auth_limiter, scope=scope,
+                            capacity=login_rate_capacity(), window_seconds=60)
+
+
+def _mfa_failure(account_type: str, account_id: int, data: dict):
+    """Return an error response when the account has MFA enrolled and the
+    request lacks a valid ``totp_code``; return None when sign-in may go on."""
+    enrolled = g.db_manager.get_mfa_secret(account_type=account_type,
+                                           account_id=account_id)
+    if not enrolled:
+        return None
+    code = str(data.get("totp_code", "") or "")
+    if not code:
+        return jsonify({"error": "MFA code required", "mfa_required": True}), 401
+    secret = decrypt_field(enrolled["secret_encrypted"])
+    if not verify_totp_code(secret or "", code):
+        return jsonify({"error": "Invalid MFA code", "mfa_required": True}), 401
+    g.db_manager.record_mfa_use(account_type=account_type, account_id=account_id)
+    return None
 
 
 _api_lockout: LockoutTracker | None = None
@@ -65,6 +95,30 @@ def _record_login_attempt(username: str, *, account_type: str,
         pass
 
 
+@api_bp.after_request
+def audit_staff_changes(response):
+    """Write every successful change a staff member makes through the API to
+    the hash-chained audit log (db_manager.log_action)."""
+    if (request.method in ("POST", "PUT", "PATCH", "DELETE")
+            and response.status_code < 400
+            and getattr(g, "current_user_type", None) == "staff"):
+        try:
+            args = request.view_args or {}
+            entity_key = next(iter(args), "")
+            g.db_manager.log_action(
+                user_id=g.current_user_id,
+                action="API: " + (request.endpoint or "").split(".")[-1].replace("_", " "),
+                entity_type=entity_key.removesuffix("_id"),
+                entity_id=args.get(entity_key),
+                details={"method": request.method, "path": request.path},
+                ip=request.remote_addr or "",
+                user_agent=request.headers.get("User-Agent", "")[:255],
+            )
+        except Exception:
+            current_app.logger.exception("Audit log write failed")
+    return response
+
+
 # ── Health Check ──────────────────────────────────────────────────────────────
 
 @api_bp.route("/health", methods=["GET"])
@@ -75,6 +129,7 @@ def health_check():
 # ── Authentication ────────────────────────────────────────────────────────────
 
 @api_bp.route("/auth/login/patient", methods=["POST"])
+@_auth_rate_limit("api-login")
 def patient_login():
     data = request.get_json(silent=True)
     if not data:
@@ -100,6 +155,9 @@ def patient_login():
         _record_login_attempt(username, account_type="patient", successful=False)
         return jsonify({"error": "Invalid credentials"}), 401
     tracker.record_success(key)
+    mfa_error = _mfa_failure("patient", account["id"], data)
+    if mfa_error:
+        return mfa_error
 
     patient = g.db_manager.get_portal_patient(account["id"])
     patient_name = patient["full_name"] if patient else username
@@ -128,6 +186,7 @@ def patient_login():
 
 
 @api_bp.route("/auth/login/staff", methods=["POST"])
+@_auth_rate_limit("api-login")
 def staff_login():
     data = request.get_json(silent=True)
     if not data:
@@ -153,6 +212,9 @@ def staff_login():
         _record_login_attempt(username, account_type="staff", successful=False)
         return jsonify({"error": "Invalid credentials"}), 401
     tracker.record_success(key)
+    mfa_error = _mfa_failure("staff", user.id, data)
+    if mfa_error:
+        return mfa_error
 
     access_token = create_token(
         user_type="staff", user_id=user.id,
@@ -186,6 +248,8 @@ def refresh_token():
     payload = decode_token(data["refresh_token"])
     if not payload or payload.get("typ") != "refresh":
         return jsonify({"error": "Invalid or expired refresh token"}), 401
+    if not account_is_active(payload):
+        return jsonify({"error": "Invalid or expired refresh token"}), 401
 
     access_token = create_token(
         user_type=payload["user_type"], user_id=payload["user_id"],
@@ -196,6 +260,7 @@ def refresh_token():
 
 
 @api_bp.route("/auth/register", methods=["POST"])
+@_auth_rate_limit("api-register")
 def patient_register():
     data = request.get_json(silent=True)
     if not data:
@@ -227,14 +292,17 @@ def patient_register():
     if not patient_id:
         return jsonify({"error": "Identity verification failed. Contact the office."}), 400
 
+    if g.db_manager.portal_username_taken(data["username"]):
+        return jsonify({"error": "That username is taken. Please choose another."}), 400
     try:
         account_id = g.db_manager.create_portal_account(
             patient_id, data["username"].strip(),
             data["password"], data["email"].strip()
         )
         return jsonify({"message": "Account created successfully", "account_id": account_id}), 201
-    except Exception as e:
-        return jsonify({"error": f"Registration failed: {str(e)}"}), 400
+    except Exception:
+        current_app.logger.exception("Portal registration failed")
+        return jsonify({"error": "Registration failed. The username may already be taken."}), 400
 
 
 # ── Patient Dashboard ─────────────────────────────────────────────────────────
@@ -251,7 +319,7 @@ def patient_dashboard():
         if inv["status"] in ("sent", "partial", "overdue")
     )
     appointments = g.db_manager.get_appointments(patient_id=patient_id)
-    upcoming = [a for a in appointments if a["status"] in ("scheduled", "confirmed")]
+    upcoming, _ = g.db_manager.split_upcoming(appointments)
 
     return jsonify({
         "active_prescriptions": len(active_rx),
@@ -373,7 +441,10 @@ def patient_pay_invoice(invoice_id):
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid amount"}), 400
 
-    method = data.get("payment_method", "credit_card")
+    method = g.db_manager.patient_payment_method(data.get("payment_method", "credit_card"))
+    if not method:
+        return jsonify({"error": "Pay by card or bank transfer. Insurance, cash and "
+                                 "check payments are recorded by the office."}), 400
     if amount <= 0 or amount > inv["balance_due"]:
         return jsonify({"error": "Invalid payment amount"}), 400
 
@@ -385,8 +456,9 @@ def patient_pay_invoice(invoice_id):
             notes="Payment via MedPharm Android app"
         )
         return jsonify({"message": "Payment processed successfully", "payment_id": payment_id})
-    except Exception as e:
-        return jsonify({"error": f"Payment failed: {str(e)}"}), 400
+    except Exception:
+        current_app.logger.exception("Patient payment failed")
+        return jsonify({"error": "Payment failed. Please try again or contact the office."}), 400
 
 
 # ── Medical Records ───────────────────────────────────────────────────────────
@@ -424,7 +496,7 @@ def patient_medications():
                 med = g.db_manager.get_medication(item["medication_id"])
                 if med:
                     active_meds.append({
-                        **item, **med,
+                        **med, **item,
                         "prescriber_name": rx["prescriber_name"]
                     })
     return jsonify({"medications": active_meds})
@@ -529,6 +601,7 @@ def staff_dashboard():
 
 
 @api_bp.route("/staff/patients", methods=["GET"])
+@log_phi_access(entity_type="patient", reason=PHIAccessReason.TREATMENT)
 @staff_required
 def staff_patients():
     query = request.args.get("q", "")
@@ -541,6 +614,7 @@ def staff_patients():
 
 
 @api_bp.route("/staff/patients/<int:patient_id>", methods=["GET"])
+@log_phi_access(entity_type="patient", reason=PHIAccessReason.TREATMENT)
 @staff_required
 def staff_patient_detail(patient_id):
     patient = g.db_manager.get_patient_full(patient_id)
@@ -552,6 +626,7 @@ def staff_patient_detail(patient_id):
 
 
 @api_bp.route("/staff/appointments", methods=["GET"])
+@log_phi_access(entity_type="appointment", reason=PHIAccessReason.TREATMENT)
 @staff_required
 def staff_appointments():
     date_str = request.args.get("date")
@@ -562,13 +637,15 @@ def staff_appointments():
             target_date = dt_date.fromisoformat(date_str)
         except ValueError:
             return jsonify({"error": "Invalid date format"}), 400
-        appts = g.db_manager.get_todays_appointments(target_date)
+        appts = g.db_manager.get_appointments(
+            provider_id=provider_id, date_from=target_date, date_to=target_date)
     else:
         appts = g.db_manager.get_appointments(provider_id=provider_id)
     return jsonify({"appointments": appts})
 
 
 @api_bp.route("/staff/prescriptions", methods=["GET"])
+@log_phi_access(entity_type="prescription", reason=PHIAccessReason.TREATMENT)
 @staff_required
 def staff_prescriptions():
     patient_id = request.args.get("patient_id", type=int)
@@ -644,8 +721,11 @@ def patient_submit_claim():
             notes=data.get("notes", "Submitted via MedPharm mobile app")
         )
         return jsonify({"message": "Insurance claim submitted", "claim_id": claim_id}), 201
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
+    except ClaimAlreadyOpenError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except Exception:
+        current_app.logger.exception("Insurance claim submission failed")
+        return jsonify({"error": "Claim could not be submitted. Please contact the office."}), 400
 
 
 @api_bp.route("/patient/insurance", methods=["GET"])
@@ -656,6 +736,7 @@ def patient_insurance():
 
 
 @api_bp.route("/staff/insurance/claims", methods=["GET"])
+@log_phi_access(entity_type="insurance_claim", reason=PHIAccessReason.TREATMENT)
 @staff_required
 def staff_insurance_claims():
     patient_id = request.args.get("patient_id", type=int)
@@ -664,17 +745,20 @@ def staff_insurance_claims():
 
 
 @api_bp.route("/staff/insurance/claims/<int:claim_id>/process", methods=["POST"])
-@staff_required
+@roles_required(*CLAIM_ADJUDICATOR_ROLES)
 def staff_process_claim(claim_id):
     data = request.get_json(silent=True)
     if not data:
         return jsonify({"error": "Request body required"}), 400
-    approved = float(data.get("approved_amount", 0))
-    copay = float(data.get("copay_amount", 0))
-    deductible = float(data.get("deductible", 0))
+    try:
+        approved = float(data.get("approved_amount", 0))
+        copay = float(data.get("copay_amount", 0))
+        deductible = float(data.get("deductible", 0))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Amounts must be numbers"}), 400
     result = g.db_manager.process_insurance_payment(claim_id, approved, copay, deductible)
     if "error" in result:
-        return jsonify(result), 404
+        return jsonify(result), 404 if result["error"] == "Claim not found" else 409
     return jsonify(result)
 
 
@@ -781,6 +865,7 @@ def patient_available_providers():
 
 
 @api_bp.route("/staff/messages", methods=["GET"])
+@log_phi_access(entity_type="message_thread", reason=PHIAccessReason.TREATMENT)
 @staff_required
 def staff_list_threads():
     patient_id = request.args.get("patient_id", type=int)
@@ -790,6 +875,8 @@ def staff_list_threads():
 
 
 @api_bp.route("/staff/messages/<int:thread_id>", methods=["GET"])
+@log_phi_access(entity_type="message_thread", reason=PHIAccessReason.TREATMENT,
+                extract_entity_id=lambda kw, _r: kw.get("thread_id"))
 @staff_required
 def staff_get_thread(thread_id):
     thread = g.db_manager.get_message_thread(thread_id)
@@ -833,6 +920,7 @@ def staff_close_thread(thread_id):
 # enforces author_id match as a second line of defence.
 
 @api_bp.route("/staff/patients/<int:patient_id>/notes", methods=["GET"])
+@log_phi_access(entity_type="patient", reason=PHIAccessReason.TREATMENT)
 @staff_required
 def staff_list_notes(patient_id):
     notes = g.db_manager.list_provider_notes(
@@ -847,6 +935,8 @@ def staff_create_note(patient_id):
     body = (data.get("body") or "").strip()
     if not body:
         return jsonify({"error": "Body required"}), 400
+    if not g.db_manager.get_patient(patient_id):
+        return jsonify({"error": "Patient not found"}), 404
     note_id = g.db_manager.create_provider_note(
         patient_id=patient_id, author_id=g.current_user_id,
         body_plain=body, is_pinned=bool(data.get("is_pinned")))
@@ -854,6 +944,8 @@ def staff_create_note(patient_id):
 
 
 @api_bp.route("/staff/notes/<int:note_id>", methods=["GET"])
+@log_phi_access(entity_type="clinical_note", reason=PHIAccessReason.TREATMENT,
+                extract_entity_id=lambda kw, _r: kw.get("note_id"))
 @staff_required
 def staff_get_note(note_id):
     note = g.db_manager.get_provider_note(note_id, author_id=g.current_user_id)

@@ -27,7 +27,7 @@ Usage:
     gunicorn run_cloud:app -b 0.0.0.0:8080 # Production mode
 
 Environment Variables:
-    MEDPHARM_DB_PATH         - Path to SQLite database (default: medpharm_erp.db)
+    MEDPHARM_DB_PATH         - Path to SQLite database (default: see database/paths.py)
     MEDPHARM_SECRET_KEY      - Flask secret key (generated on first run if not set)
     MEDPHARM_JWT_SECRET      - JWT signing secret (generated on first run if not set)
     MEDPHARM_SECRETS_DIR     - Where generated secrets are kept (default: the database folder, else data/)
@@ -46,13 +46,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from database.db_manager import DatabaseManager
+from database.paths import default_db_path
 from database.seed_data import seed_database
 from database.seed_expanded import seed_expanded_data
 from database.seed_demo import seed_demo_data
 from api.app import create_cloud_app
 
 # Database setup
-db_path = os.environ.get("MEDPHARM_DB_PATH", "medpharm_erp.db")
+db_path = default_db_path()  # shared with the desktop app and portal
 database_url = os.environ.get("MEDPHARM_DATABASE_URL")
 db_manager = DatabaseManager(db_path=db_path, database_url=database_url)
 db_manager.init_db()
