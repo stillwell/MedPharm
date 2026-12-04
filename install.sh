@@ -937,7 +937,8 @@ if ! python3 -c "import flask_cors" 2>/dev/null; then
     pip install -r "${SCRIPT_DIR}/requirements-cloud.txt"
 fi
 
-export MEDPHARM_DB_PATH="${SCRIPT_DIR}/data/medpharm.db"
+# MEDPHARM_DB_PATH: if unset, the same default as the desktop app and portal
+# (database/paths.py), so all three share one database.
 export MEDPHARM_DEBUG=${MEDPHARM_DEBUG:-false}
 # MEDPHARM_JWT_SECRET: if unset, the API generates a random one in data/ on first run.
 export MEDPHARM_PORT=${MEDPHARM_PORT:-8080}
@@ -989,17 +990,30 @@ validate_install() {
     info "Checking database module..."
     "$PYTHON" -c "from database.db_manager import DatabaseManager; print('  OK')" 2>/dev/null \
         && log "Database module: OK" \
-        || { warn "Database module: FAILED"; ((errors++)); }
+        || { warn "Database module: FAILED"; errors=$((errors + 1)); }
 
     info "Checking web module..."
     "$PYTHON" -c "from web.app import create_app; print('  OK')" 2>/dev/null \
         && log "Web module: OK" \
-        || { warn "Web module: FAILED"; ((errors++)); }
+        || { warn "Web module: FAILED"; errors=$((errors + 1)); }
 
     info "Checking Qt module..."
-    "$PYTHON" -c "import PyQt6.QtWidgets; print('  OK')" 2>/dev/null \
-        && log "Qt module: OK" \
-        || { warn "Qt module: Not available (desktop app requires display + PyQt6)"; }
+    local qt_err
+    if qt_err=$("$PYTHON" -c "import PyQt6.QtWidgets" 2>&1); then
+        log "Qt module: OK"
+    elif "$PYTHON" -c "import PyQt6" 2>/dev/null; then
+        # PyQt6 is installed but its Qt libraries can't load: the desktop
+        # app will not start, so this is a failed install, not a warning.
+        warn "Qt module: FAILED (PyQt6 is installed but Qt can't load: ${qt_err##*$'\n'})"
+        warn "  On Debian/Ubuntu install the Qt system libraries, then re-run:"
+        warn "  sudo apt-get install libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 \\"
+        warn "    libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \\"
+        warn "    libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 \\"
+        warn "    libfontconfig1 libdbus-1-3"
+        errors=$((errors + 1))
+    else
+        warn "Qt module: Not available (PyQt6 not installed; desktop app disabled)"
+    fi
 
     info "Checking matplotlib..."
     "$PYTHON" -c "import matplotlib; print('  OK')" 2>/dev/null \
@@ -1052,8 +1066,9 @@ assert len(dm.get_all_medications()) == 55
 os.remove(db)
 print('  All integration tests passed')
 " 2>/dev/null && log "Integration tests: ALL PASSED" \
-    || { warn "Integration tests: Some tests failed (check install.log)"; ((errors++)); }
+    || { warn "Integration tests: Some tests failed (check install.log)"; errors=$((errors + 1)); }
 
+    VALIDATION_ERRORS=$errors
     if (( errors > 0 )); then
         warn "${errors} issue(s) detected. Check install.log for details."
     else
@@ -1064,14 +1079,25 @@ print('  All integration tests passed')
 # ── Print Summary ─────────────────────────────────────────────────────────────
 
 print_summary() {
-    echo -e "\n${GREEN}${BOLD}"
-    cat << 'DONE'
+    if (( ${VALIDATION_ERRORS:-0} > 0 )); then
+        echo -e "\n${YELLOW}${BOLD}"
+        cat << 'ISSUES'
+    ╔═══════════════════════════════════════════════════════════════╗
+    ║                                                               ║
+    ║          ! INSTALLED WITH ISSUES (see warnings above)         ║
+    ║                                                               ║
+    ╚═══════════════════════════════════════════════════════════════╝
+ISSUES
+    else
+        echo -e "\n${GREEN}${BOLD}"
+        cat << 'DONE'
     ╔═══════════════════════════════════════════════════════════════╗
     ║                                                               ║
     ║          ✓ INSTALLATION COMPLETE                              ║
     ║                                                               ║
     ╚═══════════════════════════════════════════════════════════════╝
 DONE
+    fi
     echo -e "${NC}"
 
     echo -e "${BOLD}Quick Start:${NC}\n"
@@ -1184,6 +1210,9 @@ main() {
     create_launchers
     validate_install
     print_summary
+    if (( ${VALIDATION_ERRORS:-0} > 0 )); then
+        exit 1
+    fi
 }
 
 main "$@"

@@ -29,7 +29,7 @@ from datetime import datetime, date, timedelta
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import create_engine, func, or_, and_, desc
+from sqlalchemy import create_engine, event, func, or_, and_, desc
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker, Session
 
@@ -42,7 +42,7 @@ from database.models import (
     Payment, AuditLog, InsuranceClaim, Symptom, Condition,
     UserRole, PrescriptionStatus, AppointmentStatus,
     InvoiceStatus, PaymentStatus, PaymentMethod, InteractionSeverity,
-    InsuranceClaimStatus, DrugSchedule,
+    InsuranceClaimStatus, DrugSchedule, bmi_from_lb_cm,
     PHIAccessLog, FailedLogin, PasswordHistory, MFASecret,
     EmergencyAccessGrantRec, PatientConsent, ConsentType, ConsentStatus,
     MessageThread, SecureMessage, ProviderNote,
@@ -51,6 +51,16 @@ from database.models import (
     ReferralStatus, PatientDocument,
     _naive_utc_now,
 )
+
+
+def _sqlite_enable_foreign_keys(dbapi_connection, _record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+class ClaimAlreadyOpenError(ValueError):
+    """An invoice may have only one open insurance claim at a time."""
 
 
 class DatabaseManager:
@@ -93,6 +103,10 @@ class DatabaseManager:
                 url, echo=False,
                 connect_args={"check_same_thread": False},
             )
+            # SQLite leaves foreign keys unenforced unless asked, per
+            # connection; without this a note or claim can point at a
+            # patient that doesn't exist.
+            event.listen(self.engine, "connect", _sqlite_enable_foreign_keys)
         else:
             # Networked backend (PostgreSQL). pool_pre_ping transparently
             # discards connections the server has dropped (idle timeout,
@@ -254,8 +268,10 @@ class DatabaseManager:
 
     def authenticate_portal(self, username: str, password: str) -> dict | None:
         with self.get_session() as session:
-            account = session.query(PatientPortalAccount).filter_by(
-                username=username, is_active=True
+            # Usernames are case-insensitive (the portal help says so).
+            account = session.query(PatientPortalAccount).filter(
+                func.lower(PatientPortalAccount.username) == username.strip().lower(),
+                PatientPortalAccount.is_active == True,
             ).first()
             if account and self.verify_password(account.password_hash, password):
                 account.last_login = _naive_utc_now()
@@ -268,6 +284,14 @@ class DatabaseManager:
                 session.commit()
                 return result
         return None
+
+    def is_account_active(self, user_type: str, account_id: int) -> bool:
+        """True when the staff user or portal account behind a token still
+        exists and is active, so deactivating an account cuts off its tokens."""
+        model = User if user_type == "staff" else PatientPortalAccount
+        with self.get_session() as session:
+            account = session.get(model, account_id)
+            return bool(account and account.is_active)
 
     # ── User CRUD ──────────────────────────────────────────────────────────
 
@@ -456,6 +480,12 @@ class DatabaseManager:
         }
 
     # ── Portal Account ─────────────────────────────────────────────────────
+
+    def portal_username_taken(self, username: str) -> bool:
+        with self.get_session() as session:
+            return session.query(PatientPortalAccount.id).filter(
+                func.lower(PatientPortalAccount.username) == username.strip().lower()
+            ).first() is not None
 
     def create_portal_account(self, patient_id: int, username: str, password: str, email: str) -> int:
         with self.get_session() as session:
@@ -825,6 +855,22 @@ class DatabaseManager:
             appts = q.order_by(Appointment.scheduled_datetime).all()
             return [self._appointment_to_dict(a) for a in appts]
 
+    @staticmethod
+    def split_upcoming(appointments: list[dict], now: datetime = None) -> tuple[list[dict], list[dict]]:
+        """Split appointment dicts into (upcoming, past). Upcoming means still
+        scheduled or confirmed and not yet started, soonest first."""
+        now_iso = (now or datetime.now()).isoformat()
+        upcoming, past = [], []
+        for a in appointments:
+            if (a["status"] in ("scheduled", "confirmed")
+                    and (a.get("scheduled_datetime") or "") >= now_iso):
+                upcoming.append(a)
+            else:
+                past.append(a)
+        upcoming.sort(key=lambda a: a["scheduled_datetime"])
+        past.sort(key=lambda a: a.get("scheduled_datetime") or "", reverse=True)
+        return upcoming, past
+
     def get_todays_appointments(self, provider_id: int = None) -> list[dict]:
         today = date.today()
         return self.get_appointments(provider_id=provider_id, date_from=today, date_to=today)
@@ -856,9 +902,10 @@ class DatabaseManager:
     def add_vitals(self, **kwargs) -> int:
         with self.get_session() as session:
             vital = Vital(**kwargs)
-            if vital.weight and vital.height and vital.height > 0:
-                h_m = float(vital.height) / 100.0
-                vital.bmi = round(float(vital.weight) / (h_m * h_m), 1)
+            # weight is stored in lb and height in cm (see models.Vital)
+            bmi = bmi_from_lb_cm(vital.weight, vital.height)
+            if bmi is not None:
+                vital.bmi = bmi
             session.add(vital)
             session.flush()
             return vital.id
@@ -1022,7 +1069,25 @@ class DatabaseManager:
                 session.add(ii)
             return inv.id
 
+    def find_invoice_for_prescription(self, rx_id: int) -> int | None:
+        """Id of the open (not cancelled) invoice that already bills this
+        prescription, or None."""
+        with self.get_session() as session:
+            inv = (session.query(Invoice)
+                   .join(InvoiceItem)
+                   .join(PrescriptionItem,
+                         InvoiceItem.prescription_item_id == PrescriptionItem.id)
+                   .filter(PrescriptionItem.prescription_id == rx_id,
+                           Invoice.status != InvoiceStatus.CANCELLED)
+                   .first())
+            return inv.id if inv else None
+
     def create_invoice_from_prescription(self, rx_id: int) -> int | None:
+        """Bill a prescription once. If it's already on an open invoice, that
+        invoice's id is returned and nothing new is created."""
+        existing = self.find_invoice_for_prescription(rx_id)
+        if existing:
+            return existing
         with self.get_session() as session:
             rx = session.get(Prescription, rx_id)
             if not rx:
@@ -1079,6 +1144,25 @@ class DatabaseManager:
             ).order_by(Invoice.due_date).all()
             return [self._invoice_to_dict(i) for i in invs]
 
+    # Methods a patient may choose when paying their own bill. Insurance, cash
+    # and check payments are recorded by staff, never self-reported.
+    _PATIENT_PAYMENT_METHODS = {
+        "credit_card": "credit_card", "credit card": "credit_card",
+        "debit_card": "debit_card", "debit card": "debit_card",
+        "hsa/fsa": "debit_card",
+        "online": "online", "ach": "online", "ach bank transfer": "online",
+        "bank transfer": "online", "bank account (ach)": "online",
+    }
+
+    @classmethod
+    def patient_payment_method(cls, method) -> str | None:
+        """Map a patient-chosen payment method (an enum value, or a label the
+        mobile apps send) to a PaymentMethod value, or None if a patient may
+        not pay that way."""
+        if not isinstance(method, str):
+            return None
+        return cls._PATIENT_PAYMENT_METHODS.get(method.strip().lower())
+
     def record_payment(self, invoice_id: int, amount: float,
                        payment_method: str = "online",
                        portal_account_id: int = None,
@@ -1097,8 +1181,8 @@ class DatabaseManager:
                 notes=notes
             )
             session.add(payment)
-            inv.amount_paid = float(inv.amount_paid or 0) + amount
-            inv.balance_due = float(inv.total_amount or 0) - float(inv.amount_paid)
+            inv.amount_paid = round(float(inv.amount_paid or 0) + amount, 2)
+            inv.balance_due = round(float(inv.total_amount or 0) - float(inv.amount_paid), 2)
             if inv.balance_due <= 0:
                 inv.balance_due = 0
                 inv.status = InvoiceStatus.PAID
@@ -1248,8 +1332,9 @@ class DatabaseManager:
         with self.get_session() as session:
             results = []
             for i in range(months - 1, -1, -1):
-                d = date.today().replace(day=1) - timedelta(days=30 * i)
-                month_start = d.replace(day=1)
+                first = date.today().replace(day=1)
+                y, m = divmod(first.year * 12 + first.month - 1 - i, 12)
+                d = month_start = date(y, m + 1, 1)
                 if d.month == 12:
                     month_end = d.replace(year=d.year + 1, month=1, day=1) - timedelta(days=1)
                 else:
@@ -1286,10 +1371,21 @@ class DatabaseManager:
 
     # ── Insurance Claims ────────────────────────────────────────────────
 
+    _OPEN_CLAIM_STATUSES = (InsuranceClaimStatus.SUBMITTED,
+                            InsuranceClaimStatus.IN_REVIEW,
+                            InsuranceClaimStatus.APPEALED)
+
     def submit_insurance_claim(self, invoice_id: int, insurance_id: int,
                                patient_id: int, claimed_amount: float,
                                copay_amount: float = 0, notes: str = "") -> int:
         with self.get_session() as session:
+            open_claim = session.query(InsuranceClaim).filter(
+                InsuranceClaim.invoice_id == invoice_id,
+                InsuranceClaim.status.in_(self._OPEN_CLAIM_STATUSES),
+            ).first()
+            if open_claim:
+                raise ClaimAlreadyOpenError(
+                    f"Invoice already has an open claim ({open_claim.claim_number}).")
             claim_number = f"CLM-{uuid.uuid4().hex[:10].upper()}"
             claim = InsuranceClaim(
                 invoice_id=invoice_id, insurance_id=insurance_id,
@@ -1348,6 +1444,11 @@ class DatabaseManager:
             claim = session.get(InsuranceClaim, claim_id)
             if not claim:
                 return {"error": "Claim not found"}
+            if claim.status not in (InsuranceClaimStatus.SUBMITTED,
+                                    InsuranceClaimStatus.IN_REVIEW):
+                return {"error": f"Claim is already {claim.status.value}"}
+            if not (0 <= deductible <= approved_amount <= float(claim.claimed_amount)):
+                return {"error": "Approved amount must be between the deductible and the claimed amount"}
 
             claim.approved_amount = approved_amount
             claim.copay_amount = copay_amount
@@ -1368,8 +1469,8 @@ class DatabaseManager:
                         notes=f"Insurance payment via {claim.insurance.provider_name}"
                     )
                     session.add(payment)
-                    inv.amount_paid = float(inv.amount_paid or 0) + insurance_pays
-                    inv.balance_due = float(inv.total_amount or 0) - float(inv.amount_paid)
+                    inv.amount_paid = round(float(inv.amount_paid or 0) + insurance_pays, 2)
+                    inv.balance_due = round(float(inv.total_amount or 0) - float(inv.amount_paid), 2)
                     if inv.balance_due <= 0:
                         inv.balance_due = 0
                         inv.status = InvoiceStatus.PAID
@@ -2069,6 +2170,27 @@ class DatabaseManager:
 
     # ── Clinical Decision Support helpers ────────────────────────────────
 
+    # Allergen names that stand for a whole drug class. Matched (lower case)
+    # against a medication's generic name, brand name and drug class.
+    _ALLERGY_CLASS_TERMS = {
+        "penicillin": ("penicillin", "amoxicillin", "ampicillin"),
+        "penicillins": ("penicillin", "amoxicillin", "ampicillin"),
+        "cephalosporin": ("cephalosporin", "cef", "ceph"),
+        "cephalosporins": ("cephalosporin", "cef", "ceph"),
+        "sulfa": ("sulfa", "sulfonamide"),
+        "sulfonamides": ("sulfa", "sulfonamide"),
+        "nsaid": ("nsaid",),
+        "nsaids": ("nsaid",),
+        "aspirin": ("aspirin", "nsaid"),
+        "codeine": ("codeine", "opioid"),
+        "opioid": ("opioid",),
+        "opioids": ("opioid",),
+        "statin": ("statin",),
+        "statins": ("statin",),
+        "ace inhibitor": ("ace inhibitor",),
+        "ace inhibitors": ("ace inhibitor",),
+    }
+
     def cds_check_prescription(self, *, patient_id: int,
                                medication_id: int) -> dict:
         """
@@ -2082,33 +2204,44 @@ class DatabaseManager:
             if not med:
                 return {"warnings": [], "medication": None}
 
-            # Allergy cross-check (string match against generic/brand name)
+            # Allergy cross-check: the allergen against the drug's names and
+            # its drug class, so a penicillin allergy flags amoxicillin.
             allergies = session.query(Allergy).filter_by(patient_id=patient_id).all()
+            names = " ".join([(med.generic_name or ""), (med.brand_name or ""),
+                              (med.drug_class or "")]).lower()
             for a in allergies:
-                aname = (a.allergen or "").lower()
-                if aname and (aname in (med.generic_name or "").lower()
-                              or aname in (med.brand_name or "").lower()):
+                aname = (a.allergen or "").strip().lower()
+                terms = {aname} | set(self._ALLERGY_CLASS_TERMS.get(aname, ()))
+                terms.discard("")
+                if any(t in names for t in terms):
                     warnings.append({
                         "severity": a.severity.value if a.severity else "unknown",
                         "type": "allergy",
                         "message": f"Patient has documented allergy to {a.allergen}",
                     })
 
-            # Active prescriptions in the same drug class (duplicate therapy)
+            # Active prescriptions for the same drug, or another drug in the
+            # same class (duplicate therapy)
+            same = Medication.id == medication_id
+            if med.drug_class:
+                same = or_(same, Medication.drug_class == med.drug_class)
             active_rx = (session.query(PrescriptionItem)
                                  .join(Prescription)
                                  .join(Medication)
                                  .filter(Prescription.patient_id == patient_id,
                                          Prescription.status == PrescriptionStatus.ACTIVE,
-                                         Medication.drug_class == med.drug_class,
-                                         Medication.id != medication_id)
+                                         same)
                                  .all())
             for item in active_rx:
+                if item.medication_id == medication_id:
+                    msg = f"Patient already has an active prescription for {med.generic_name}"
+                else:
+                    msg = (f"Patient already taking {item.medication.generic_name} "
+                           f"({med.drug_class})")
                 warnings.append({
                     "severity": "moderate",
                     "type": "duplicate_therapy",
-                    "message": f"Patient already taking {item.medication.generic_name} "
-                               f"({med.drug_class})",
+                    "message": msg,
                 })
 
             # Drug-drug interactions with current actives

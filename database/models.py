@@ -25,7 +25,7 @@ from sqlalchemy import (
     Column, Integer, String, Text, Float, Boolean, Date, DateTime,
     ForeignKey, Enum, Index, UniqueConstraint, Numeric
 )
-from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.orm import declarative_base, relationship, validates
 import enum
 
 
@@ -53,6 +53,12 @@ class UserRole(enum.Enum):
     PSYCHIATRIST = "psychiatrist"
     PHARMACIST = "pharmacist"
     ADMIN = "admin"
+
+
+# Who may do what. Pharmacists dispense; they don't prescribe or adjudicate
+# insurance claims. Kept here so the API and desktop app share one rule.
+PRESCRIBER_ROLES = frozenset({"doctor", "psychiatrist"})
+CLAIM_ADJUDICATOR_ROLES = frozenset({"admin", "doctor", "psychiatrist"})
 
 
 class Gender(enum.Enum):
@@ -227,6 +233,16 @@ class User(Base):
     appointments = relationship("Appointment", back_populates="provider")
     audit_logs = relationship("AuditLog", back_populates="user")
 
+    @validates("npi")
+    def _validate_npi(self, _key, value):
+        """Store NPIs as 10 digits and refuse ones that fail the CMS check."""
+        from database.db_manager import DatabaseManager
+        if value in (None, ""):
+            return None
+        if not DatabaseManager.validate_npi(value):
+            raise ValueError(f"Invalid NPI: {value!r} fails the CMS check digit")
+        return DatabaseManager.normalize_npi(value)
+
     @property
     def full_name(self):
         return f"{self.first_name} {self.last_name}"
@@ -394,6 +410,27 @@ class Allergy(Base):
     noted_date = Column(Date, default=date.today)
 
     patient = relationship("Patient", back_populates="allergies")
+
+
+# Units the vitals table is stored in (US clinic convention, as the seed
+# data and the desktop app use): temperature in degrees Fahrenheit, weight in
+# pounds, height in centimetres. Convert at the edges (BMI, FHIR export).
+LB_TO_KG = 0.45359237
+
+
+def fahrenheit_to_celsius(f):
+    return None if f is None else round((float(f) - 32.0) * 5.0 / 9.0, 1)
+
+
+def pounds_to_kg(lb):
+    return None if lb is None else round(float(lb) * LB_TO_KG, 1)
+
+
+def bmi_from_lb_cm(weight_lb, height_cm):
+    if not weight_lb or not height_cm or float(height_cm) <= 0:
+        return None
+    h_m = float(height_cm) / 100.0
+    return round(float(weight_lb) * LB_TO_KG / (h_m * h_m), 1)
 
 
 class Vital(Base):

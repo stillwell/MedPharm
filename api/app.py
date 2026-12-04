@@ -23,7 +23,10 @@ serving the REST API for Android and other mobile clients.
 """
 
 import logging
+
+from security.log_redaction import install_phi_redaction_filter
 import os
+from sqlalchemy.exc import IntegrityError
 from flask import Flask, jsonify, g
 from flask_cors import CORS
 
@@ -36,10 +39,25 @@ from api.routes import api_bp
 from api.fhir import fhir_bp
 
 
+_REDACTION_INSTALLED = False
+
+
+def _install_log_redaction(app):
+    """Scrub PHI (names, SSNs, emails, phone numbers ...) from log records,
+    once per process for the root logger and once for this app's logger."""
+    global _REDACTION_INSTALLED
+    if not _REDACTION_INSTALLED:
+        install_phi_redaction_filter(logging.getLogger(),
+                                     also_handlers=logging.getLogger().handlers)
+        _REDACTION_INSTALLED = True
+    install_phi_redaction_filter(app.logger, also_handlers=app.logger.handlers)
+
+
 def create_cloud_app(db_manager):
     app = Flask(__name__)
 
     cfg = load_security_config()
+    _install_log_redaction(app)
     app.secret_key = cfg.flask_secret
     app.config["DB_MANAGER"] = db_manager
     app.config["SECURITY_CONFIG"] = cfg
@@ -101,6 +119,13 @@ def create_cloud_app(db_manager):
     @app.errorhandler(405)
     def method_not_allowed(e):
         return jsonify({"error": "Method not allowed"}), 405
+
+    @app.errorhandler(IntegrityError)
+    def integrity_error(e):
+        # e.g. a foreign key to a record that doesn't exist; never echo the SQL
+        app.logger.warning("Integrity error: %s", e.orig)
+        return jsonify({"error": "The request refers to a record that doesn't exist "
+                                 "or conflicts with existing data."}), 400
 
     @app.errorhandler(500)
     def server_error(e):

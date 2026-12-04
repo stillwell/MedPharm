@@ -146,9 +146,45 @@ def flask_rate_limit(
     return decorator
 
 
+class AppScopedLimiter:
+    """A limiter that keeps separate counters for each Flask app.
+
+    Route decorators are created at import time, but each app (and each
+    test app) should count its own requests. ``check`` looks up, or makes,
+    a ``RateLimiter`` stored on ``current_app.extensions``.
+    """
+
+    def __init__(self, name: str = "medpharm_rate_limiter"):
+        self.name = name
+
+    def _limiter(self) -> RateLimiter:
+        from flask import current_app
+        limiter = current_app.extensions.get(self.name)
+        if limiter is None:
+            limiter = RateLimiter()
+            current_app.extensions[self.name] = limiter
+        return limiter
+
+    def check(self, key, scope="global", capacity=None, window_seconds=None):
+        self._limiter().check(key, scope=scope, capacity=capacity,
+                              window_seconds=window_seconds)
+
+
+def login_rate_capacity() -> int:
+    """Sign-in, registration and similar attempts allowed per client IP per
+    minute (MEDPHARM_LOGIN_RATE_LIMIT, default 30)."""
+    import os
+    try:
+        return max(1, int(os.environ.get("MEDPHARM_LOGIN_RATE_LIMIT", "30")))
+    except ValueError:
+        return 30
+
+
 __all__ = [
     "RateLimitExceeded",
     "InProcessBackend",
     "RateLimiter",
     "flask_rate_limit",
+    "AppScopedLimiter",
+    "login_rate_capacity",
 ]

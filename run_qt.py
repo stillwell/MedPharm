@@ -34,15 +34,13 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
 from database.db_manager import DatabaseManager
+from database.paths import default_db_path
 from database.seed_data import seed_database
 from database.seed_demo import seed_demo_data
 from qt_app.main_window import MainWindow
 
 
-DB_PATH = os.environ.get(
-    "MEDPHARM_DB_PATH",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "medpharm_erp.db"),
-)
+DB_PATH = default_db_path()  # shared with the API; see database/paths.py
 # When MEDPHARM_DATABASE_URL is set (e.g. a PostgreSQL URL) the desktop app
 # attaches to that shared server database instead of its private SQLite file,
 # so clinical staff see the same patients/prescriptions as the web portal, the

@@ -27,12 +27,24 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
+from security.config import _env_int
+from security.lockout import LockoutTracker, AccountLockedError
+
+# Failed-attempt lockout, the same rule (and MEDPHARM_LOCKOUT_* settings) as
+# the portal and API. Module-level so the idle lock screen shares it.
+_lockout = LockoutTracker(
+    threshold=_env_int("MEDPHARM_LOCKOUT_THRESHOLD", 5),
+    window_seconds=_env_int("MEDPHARM_LOCKOUT_WINDOW", 900),
+    lockout_seconds=_env_int("MEDPHARM_LOCKOUT_DURATION", 1800),
+)
+
 
 class LoginDialog(QDialog):
-    def __init__(self, db_manager, parent=None):
+    def __init__(self, db_manager, parent=None, username: str = ""):
         super().__init__(parent)
         self.db_manager = db_manager
         self.authenticated_user = None
+        self._fixed_username = username
         self.setWindowTitle("MedPharm ERP - Login")
         self.setFixedSize(420, 480)
         self.setup_ui()
@@ -63,7 +75,10 @@ class LoginDialog(QDialog):
 
         # Form
         form_container = QFrame()
-        form_container.setStyleSheet("background-color: #1a1d23;")
+        # Scope the background to the frame itself: an unscoped rule here
+        # cascades to every child and hid the Sign In button's gradient.
+        form_container.setObjectName("login_form")
+        form_container.setStyleSheet("#login_form { background-color: #1a1d23; }")
         form_layout = QVBoxLayout(form_container)
         form_layout.setContentsMargins(40, 30, 40, 30)
         form_layout.setSpacing(16)
@@ -72,6 +87,10 @@ class LoginDialog(QDialog):
         self.username_input = QLineEdit()
         self.username_input.setPlaceholderText("Enter your username")
         self.username_input.setMinimumHeight(40)
+        if self._fixed_username:
+            # Idle lock screen: only the signed-in user can resume.
+            self.username_input.setText(self._fixed_username)
+            self.username_input.setReadOnly(True)
         form_layout.addWidget(self.username_input)
 
         form_layout.addWidget(QLabel("Password"))
@@ -121,12 +140,37 @@ class LoginDialog(QDialog):
             self.show_error("Please enter both username and password")
             return
 
+        key = f"desktop:{username.lower()}"
+        try:
+            _lockout.assert_not_locked(key)
+        except AccountLockedError as exc:
+            minutes = max(1, exc.retry_after // 60)
+            self.show_error(f"Too many failed attempts. Try again in {minutes} minutes.")
+            return
+
         user = self.db_manager.authenticate_user(username, password)
         if user:
+            _lockout.record_success(key)
             self.authenticated_user = user
+            try:
+                self.db_manager.log_action(
+                    user.id, "Desktop: unlock" if self._fixed_username else "Desktop: login",
+                    "user", user.id)
+            except Exception:
+                pass
             self.accept()
         else:
-            self.show_error("Invalid username or password")
+            remaining = _lockout.record_failure(key)
+            try:
+                self.db_manager.record_failed_login(
+                    username=username, account_type="staff",
+                    user_agent="MedPharm desktop", reason="bad_credentials")
+            except Exception:
+                pass
+            if remaining == 0:
+                self.show_error("Account locked after too many failed attempts.")
+            else:
+                self.show_error(f"Invalid username or password. {remaining} attempts remaining.")
             self.password_input.clear()
             self.password_input.setFocus()
 

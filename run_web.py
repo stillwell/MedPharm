@@ -38,15 +38,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("MEDPHARM_REQUIRE_TLS", "false")
 
 from database.db_manager import DatabaseManager
+from database.paths import default_db_path
 from database.seed_data import seed_database
 from database.seed_demo import seed_demo_data
 from web.app import create_app
 
 
-DB_PATH = os.environ.get(
-    "MEDPHARM_DB_PATH",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "medpharm_erp.db"),
-)
+DB_PATH = default_db_path()  # shared with the API; see database/paths.py
 DATABASE_URL = os.environ.get("MEDPHARM_DATABASE_URL")
 
 # Database setup (module-level so gunicorn can import run_web:app)
@@ -62,10 +60,11 @@ app = create_app(db_manager)
 
 
 def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("MEDPHARM_PORT", 5000))
     print("=" * 60)
     print("  MedPharm ERP - Patient Web Portal")
     print("=" * 60)
-    print(f"  Server running at: http://localhost:5000")
+    print(f"  Server running at: http://localhost:{port}")
     print(f"  Database: {db_manager.safe_target}")
     print()
     print("  Sample patient portal accounts:")
@@ -82,7 +81,7 @@ def main():
     if debug and host not in ("127.0.0.1", "localhost", "::1"):
         print("  Debug mode is on, so the portal only listens on 127.0.0.1.")
         host = "127.0.0.1"
-    app.run(host=host, port=5000, debug=debug)
+    app.run(host=host, port=port, debug=debug)
 
 
 if __name__ == "__main__":

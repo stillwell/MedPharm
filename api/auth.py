@@ -103,6 +103,17 @@ def decode_token(token: str) -> dict | None:
         return None
 
 
+def account_is_active(payload: dict) -> bool:
+    """A signed token is only honoured while its account is still active."""
+    db = getattr(g, "db_manager", None)
+    if db is None:
+        return True
+    try:
+        return db.is_account_active(payload.get("user_type"), payload.get("user_id"))
+    except Exception:
+        return False
+
+
 # ── Flask Decorators ──────────────────────────────────────────────────────────
 
 def token_required(f):
@@ -118,6 +129,8 @@ def token_required(f):
             return jsonify({"error": "Invalid or expired token"}), 401
         if payload.get("typ") != "access":
             return jsonify({"error": "Access token required"}), 401
+        if not account_is_active(payload):
+            return jsonify({"error": "Invalid or expired token"}), 401
         g.token_payload = payload
         g.current_user_type = payload["user_type"]
         g.current_user_id = payload["user_id"]
@@ -158,3 +171,20 @@ def admin_required(f):
             return jsonify({"error": "Admin access required"}), 403
         return f(*args, **kwargs)
     return wrapper
+
+
+def roles_required(*roles):
+    """Require a staff access token whose account currently holds one of
+    `roles` (read from the database, so a role change applies at once)."""
+    allowed = {r.value if hasattr(r, "value") else r for r in roles}
+
+    def decorator(f):
+        @wraps(f)
+        @staff_required
+        def wrapper(*args, **kwargs):
+            user = g.db_manager.get_user(g.current_user_id)
+            if not user or user["role"] not in allowed:
+                return jsonify({"error": "Your role can't do this"}), 403
+            return f(*args, **kwargs)
+        return wrapper
+    return decorator

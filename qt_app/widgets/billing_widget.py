@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont
 from datetime import date, timedelta
+from database.models import CLAIM_ADJUDICATOR_ROLES
 
 
 class BillingWidget(QWidget):
@@ -589,6 +590,11 @@ class BillingWidget(QWidget):
         deny_btn.clicked.connect(do_deny)
         btn_row.addWidget(deny_btn)
 
+        if self.current_user.get("role") not in CLAIM_ADJUDICATOR_ROLES:
+            for b in (process_btn, deny_btn):
+                b.setEnabled(False)
+                b.setToolTip("Only an administrator or provider can adjudicate claims.")
+
         close_btn = QPushButton("Close")
         close_btn.setMinimumHeight(40)
         close_btn.clicked.connect(dialog.accept)
@@ -644,7 +650,7 @@ class BillingWidget(QWidget):
         cancel_btn.clicked.connect(dialog.reject)
         btn_row.addWidget(cancel_btn)
 
-        approve_btn = QPushButton("Approve & Record Payment")
+        approve_btn = QPushButton("Approve && Record Payment")
         approve_btn.setObjectName("success_button")
 
         def do_approve():

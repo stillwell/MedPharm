@@ -58,6 +58,9 @@ class AuditChain:
                user_agent: str = "") -> str:
         from database.models import AuditLog
 
+        # One timestamp, to the second, for both the hash and the stored row,
+        # so verify_audit_chain recomputes exactly what was hashed.
+        now = _naive_utc_now().replace(microsecond=0)
         payload = {
             "user_id": user_id,
             "action": action,
@@ -66,7 +69,7 @@ class AuditChain:
             "details": details or {},
             "ip": ip,
             "user_agent": user_agent,
-            "timestamp": _naive_utc_now().isoformat(timespec="seconds"),
+            "timestamp": now.isoformat(timespec="seconds"),
         }
         with self.db.get_session() as session:
             prev_hash = self._last_hash(session)
@@ -81,7 +84,7 @@ class AuditChain:
                 user_agent=user_agent,
                 prev_hash=prev_hash,
                 row_hash=row_hash,
-                timestamp=_naive_utc_now(),
+                timestamp=now,
             )
             session.add(row)
         return row_hash

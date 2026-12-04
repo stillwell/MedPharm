@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QDate
 from PyQt6.QtGui import QColor
+from database.models import PRESCRIBER_ROLES
 
 
 class PrescriptionWidget(QWidget):
@@ -54,6 +55,9 @@ class PrescriptionWidget(QWidget):
         new_btn.setObjectName("primary_button")
         new_btn.setMinimumHeight(40)
         new_btn.clicked.connect(self.new_prescription_dialog)
+        if self.current_user.get("role") not in PRESCRIBER_ROLES:
+            new_btn.setEnabled(False)
+            new_btn.setToolTip("Only doctors and psychiatrists can write prescriptions.")
         header_row.addWidget(new_btn)
         layout.addLayout(header_row)
 
@@ -228,6 +232,13 @@ class PrescriptionWidget(QWidget):
 
     def _generate_invoice(self, rx_id, dialog):
         try:
+            existing = self.db_manager.find_invoice_for_prescription(rx_id)
+            if existing:
+                inv = self.db_manager.get_invoice(existing) or {}
+                QMessageBox.information(
+                    dialog, "Already invoiced",
+                    f"This prescription is already on invoice {inv.get('invoice_number', existing)}.")
+                return
             inv_id = self.db_manager.create_invoice_from_prescription(rx_id)
             if inv_id:
                 QMessageBox.information(dialog, "Success", "Invoice generated successfully.")
@@ -479,6 +490,8 @@ class PrescriptionWidget(QWidget):
         if not items:
             QMessageBox.warning(dialog, "Error", "Please add at least one medication.")
             return
+        if not self._confirm_cds_warnings(dialog, patient_id, items):
+            return
         diagnosis_id = dx_combo.currentData() if dx_combo is not None else None
         try:
             self.db_manager.create_prescription(
@@ -493,6 +506,27 @@ class PrescriptionWidget(QWidget):
             QMessageBox.information(self, "Success", "Prescription created successfully.")
         except Exception as e:
             QMessageBox.warning(dialog, "Error", f"Failed to create prescription: {e}")
+
+    def _confirm_cds_warnings(self, dialog, patient_id, items) -> bool:
+        """Run clinical decision support (allergies, duplicate therapy and
+        interactions with current medicines) before saving. Returns True to
+        go ahead: no warnings, or the prescriber chose to override them."""
+        msgs = []
+        for it in items:
+            report = self.db_manager.cds_check_prescription(
+                patient_id=patient_id, medication_id=it["medication_id"])
+            name = (report.get("medication") or {}).get("generic_name", "")
+            for w in report.get("warnings", []):
+                msgs.append(f"[{str(w.get('severity', '')).upper()}] {name}: {w['message']}")
+        if not msgs:
+            return True
+        answer = QMessageBox.warning(
+            dialog, "Clinical decision support",
+            "Check these before saving:\n\n" + "\n".join(msgs)
+            + "\n\nSave the prescription anyway?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
 
     def _new_diagnosis_dialog(self, patient_id, on_created):
         """Inline diagnosis-creation dialog launched from the prescription
