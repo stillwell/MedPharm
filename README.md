@@ -974,7 +974,7 @@ git push origin v1.7.6   # Triggers the pipeline
 | `DOCKERHUB_USERNAME` | Docker Hub username (e.g., `enlightec`) |
 | `DOCKERHUB_TOKEN` | Docker Hub access token ([create one here](https://hub.docker.com/settings/security)) |
 
-**README screenshots.** [`.github/workflows/screenshots.yml`](.github/workflows/screenshots.yml) runs on every push to `master` that changes code. It retakes the [Screenshots](#screenshots) of every desktop window and portal page with [`tools/screenshots/run.sh`](tools/screenshots/README.md) (demo data, Xvfb at 1920x1080, headless Chromium) and commits them back to `master` only when an image changed. Pull requests run the same capture as a check and attach the images as a build artifact. The workflow needs no secrets; it uses the built-in `GITHUB_TOKEN` with `contents: write`.
+**README screenshots.** [`.github/workflows/screenshots.yml`](.github/workflows/screenshots.yml) runs on every push to `master` that changes code. It retakes the [Screenshots](#screenshots) of every desktop window and portal page with [`tools/screenshots/run.sh`](tools/screenshots/README.md) (demo data, Xvfb at 1920x1080, headless Chromium) and commits them back to `master` only when an image changed. Pull requests run the same capture as a check and attach the images as a build artifact. The workflow needs no secrets. The capture always runs with a read-only `GITHUB_TOKEN`; only the separate commit job on `master`, which runs no project code, gets `contents: write`.
 
 ### Building Mobile / Desktop Clients
 

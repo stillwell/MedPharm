@@ -27,8 +27,10 @@
 # ignored, its own commit says [skip ci], and a push made with GITHUB_TOKEN
 # never starts another workflow run.
 #
-# Pull requests run the same capture as a check and upload the images as a
-# build artifact; they never commit.
+# The capture job always runs with a read-only token, so code from a pull
+# request never holds write access. Pull requests run it as a check and get
+# the images as a build artifact. Only on master does a separate commit job,
+# which runs no project code, get contents: write to commit those images.
 # ==============================================================================
 
 name: Screenshots
@@ -54,18 +56,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  screenshots:
+  capture:
     name: Retake README screenshots
     if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: write   # to commit the refreshed screenshots to master
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
-          persist-credentials: ${{ github.event_name != 'pull_request' }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -94,20 +96,43 @@ jobs:
           TZ: America/Chicago
         run: tools/screenshots/run.sh
 
-      - name: Upload screenshots
+      - name: Upload screenshots and README
         if: always()
         uses: actions/upload-artifact@v5
         with:
           name: screenshots
-          path: docs/screenshots/
+          path: |
+            docs/screenshots/
+            README.md
+          if-no-files-found: error
           retention-days: 14
 
-      - name: Commit changed screenshots to master
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+  commit:
+    name: Commit changed screenshots to master
+    needs: capture
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # to commit the refreshed screenshots to master
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Replace screenshots with the new capture
+        run: rm -rf docs/screenshots
+
+      - name: Download screenshots and README
+        uses: actions/download-artifact@v5
+        with:
+          name: screenshots
+          path: .
+
+      - name: Commit and push if anything changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/screenshots README.md
+          git add -A docs/screenshots README.md
           if git diff --cached --quiet; then
             echo "Screenshots are unchanged; nothing to commit."
             exit 0
