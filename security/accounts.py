@@ -598,6 +598,17 @@ class AccountManager:
             if not acct:
                 raise AccountError("That portal account no longer exists.")
             refs = self._references(s, "patient_portal_accounts", account_id)
+            # Messages a patient sent and PHI they viewed point back at the
+            # portal account by (type, id) rather than by foreign key.
+            sent = s.query(func.count(SecureMessage.id)).filter(
+                SecureMessage.sender_type == PATIENT,
+                SecureMessage.sender_id == account_id).scalar()
+            if sent:
+                refs["secure_messages"] = sent
+            views = s.query(func.count(PHIAccessLog.id)).filter(
+                PHIAccessLog.actor_type == PATIENT, PHIAccessLog.actor_id == account_id).scalar()
+            if views:
+                refs["phi_access_log"] = views
             if refs:
                 raise AccountHasHistoryError(
                     f"{acct.username} has history that must be kept ({self._describe(refs)}), "

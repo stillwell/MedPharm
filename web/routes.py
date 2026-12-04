@@ -138,7 +138,7 @@ def login():
             session["patient_id"] = account["patient_id"]
             session["username"] = account["username"]
             session["patient_name"] = patient["full_name"] if patient else username
-            session["login_at"] = int(time.time())
+            session["login_at"] = time.time()
             if g.db_manager.must_change_password("patient", account["id"]):
                 flash("Your password was reset. Please choose a new one to continue.",
                       "warning")
@@ -437,7 +437,7 @@ def change_password():
                 flash(str(exc), "danger")
             else:
                 # Other signed-in browsers stop working; this one carries on.
-                session["login_at"] = int(time.time())
+                session["login_at"] = time.time()
                 flash("Your password has been changed.", "success")
                 return redirect(url_for("portal.dashboard" if forced else "portal.profile"))
     return render_template("change_password.html", forced=forced,

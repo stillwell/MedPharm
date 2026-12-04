@@ -105,6 +105,28 @@ def test_delete_refused_for_account_with_history(dm):
     assert acc.get_staff(fresh) is None
 
 
+def test_portal_delete_refused_for_messages_and_phi_views(dm):
+    from database.models import MessageThread, PHIAccessLog, SecureMessage
+    acc, admin = AccountManager(dm), _admin_id(dm)
+    sender = next(a for a in acc.list_portal_accounts() if a["username"] == "jsmith_portal")
+    viewer = next(a for a in acc.list_portal_accounts() if a["username"] == "ewilliams_portal")
+    with dm.get_session() as s:
+        thread = MessageThread(patient_id=sender["patient_id"], subject="Refill question")
+        s.add(thread)
+        s.flush()
+        s.add(SecureMessage(thread_id=thread.id, sender_type="patient",
+                            sender_id=sender["id"], body_encrypted="x"))
+        s.add(PHIAccessLog(actor_type="patient", actor_id=viewer["id"],
+                           entity_type="patient", entity_id=viewer["patient_id"]))
+    with pytest.raises(AccountHasHistoryError) as exc:
+        acc.delete_portal_account(admin, sender["id"])
+    assert exc.value.references.get("secure_messages") == 1
+    with pytest.raises(AccountHasHistoryError) as exc:
+        acc.delete_portal_account(admin, viewer["id"])
+    assert exc.value.references.get("phi_access_log") == 1
+    assert _portal_id(dm, "jsmith_portal") and _portal_id(dm, "ewilliams_portal")
+
+
 def test_password_history_and_change(dm):
     acc, admin = AccountManager(dm), _admin_id(dm)
     uid = _new_staff(acc, admin)
@@ -201,9 +223,9 @@ def test_deactivation_cuts_off_tokens(api, dm):
 
 
 def test_reset_forces_password_change_and_revokes_old_tokens(api, dm):
-    old, _ = login_api(api, "staff", "pharm.davis", "pharm123")
-    time.sleep(1.1)                     # token times are whole seconds
+    # No pause: a reset in the same second as the old sign-in still revokes it.
     admin = _admin_hdr(api)
+    old, _ = login_api(api, "staff", "pharm.davis", "pharm123")
     uid = _staff_id(dm, "pharm.davis")
     assert api.post(f"/api/v1/admin/users/{uid}/password", headers=admin,
                     json={"password": STRONG}).status_code == 200

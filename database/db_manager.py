@@ -338,7 +338,8 @@ class DatabaseManager:
         """True when the staff user or portal account behind a token still
         exists and is active, so deactivating an account cuts off its tokens.
 
-        With ``issued_at`` (the token's ``iat``, epoch seconds), a token
+        With ``issued_at`` (when the token was issued, in epoch seconds, with
+        fractions where known), a token
         issued before the account's ``tokens_valid_after`` (set when a
         password is reset or changed, the account is deactivated or its MFA
         is removed) is refused too."""
@@ -349,8 +350,8 @@ class DatabaseManager:
                 return False
             cutoff = getattr(account, "tokens_valid_after", None)
             if cutoff is not None and issued_at is not None:
-                cutoff_epoch = int(cutoff.replace(tzinfo=timezone.utc).timestamp())
-                if int(issued_at) < cutoff_epoch:
+                cutoff_epoch = cutoff.replace(tzinfo=timezone.utc).timestamp()
+                if float(issued_at) < cutoff_epoch:
                     return False
             return True
 

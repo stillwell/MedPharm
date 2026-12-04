@@ -68,6 +68,7 @@ def create_token(user_type: str, user_id: int, patient_id: int = None,
                  username: str = "", role: str = "", name: str = "",
                  is_refresh: bool = False) -> str:
     expiry = _REFRESH_EXPIRY_SECONDS if is_refresh else _TOKEN_EXPIRY_SECONDS
+    now = time.time()
     payload = {
         "user_type": user_type,  # "staff" or "patient"
         "user_id": user_id,
@@ -75,8 +76,11 @@ def create_token(user_type: str, user_id: int, patient_id: int = None,
         "username": username,
         "role": role,
         "name": name,
-        "iat": int(time.time()),
-        "exp": int(time.time()) + expiry,
+        "iat": int(now),
+        # Sub-second issue time, so a password reset or deactivation also
+        # revokes tokens issued earlier in the same second.
+        "iat_ms": int(now * 1000),
+        "exp": int(now) + expiry,
         "typ": "refresh" if is_refresh else "access",
     }
     payload_json = json.dumps(payload, separators=(",", ":"))
@@ -109,8 +113,11 @@ def account_is_active(payload: dict) -> bool:
     if db is None:
         return True
     try:
+        issued_at = payload.get("iat")
+        if isinstance(payload.get("iat_ms"), (int, float)):
+            issued_at = payload["iat_ms"] / 1000
         return db.is_account_active(payload.get("user_type"), payload.get("user_id"),
-                                    issued_at=payload.get("iat"))
+                                    issued_at=issued_at)
     except Exception:
         return False
 
