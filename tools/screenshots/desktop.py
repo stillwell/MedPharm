@@ -77,7 +77,7 @@ class Driver:
         QTimer.singleShot(10 * 60 * 1000, self._abort)
 
     def _abort(self):
-        self.errors.append("timed out after 10 minutes")
+        print("[desktop] ERROR timed out after 10 minutes", file=sys.stderr, flush=True)
         os._exit(2)
 
     def _step(self):
@@ -100,6 +100,8 @@ class Driver:
             print(f"[desktop] ERROR {e}", file=sys.stderr)
         print(f"[desktop] saved {len(self.saved)} of {len(self.expected)} screenshots")
         # Close everything without running the app's own shutdown prompts.
+        sys.stdout.flush()
+        sys.stderr.flush()
         os._exit(1 if self.errors else 0)
 
     @staticmethod

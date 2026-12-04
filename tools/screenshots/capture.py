@@ -58,7 +58,7 @@ def demo_env():
         "PYTHONPATH": ROOT,
         "MEDPHARM_DB_PATH": os.path.join(WORKDIR, "data", "medpharm.db"),
         "MEDPHARM_SECRETS_DIR": os.path.join(WORKDIR, "secrets"),
-        "MEDPHARM_IDLE_TIMEOUT": "0",
+        "PYTHONUNBUFFERED": "1",
         "MEDPHARM_REQUIRE_TLS": "false",
         "MEDPHARM_DEBUG": "false",
         "MEDPHARM_HOST": "127.0.0.1",
@@ -94,8 +94,12 @@ def capture_desktop(env, staging):
     # The export dialog opens in the working folder, so give it a neutral one.
     cwd = os.path.join(WORKDIR, "Documents")
     os.makedirs(cwd, exist_ok=True)
+    # No idle lock while the script drives the app. (Only here: the portal
+    # reads the same variable as its session lifetime, and 0 would expire
+    # every portal session at once.)
+    desktop_env = dict(env, MEDPHARM_IDLE_TIMEOUT="0")
     subprocess.run([sys.executable, os.path.join(HERE, "desktop.py"), staging],
-                   env=env, cwd=cwd, check=True, timeout=900)
+                   env=desktop_env, cwd=cwd, check=True, timeout=900)
 
 
 def capture_portal(env, staging):

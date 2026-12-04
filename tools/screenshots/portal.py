@@ -84,7 +84,7 @@ def main():
 
         sign_in("jsmith_portal", PASSWORD)
         if "/login" in page.url:
-            raise SystemExit("[portal] demo sign-in failed")
+            raise SystemExit(f"[portal] demo sign-in failed: {page.title()!r} at {page.url}")
         shoot("dashboard.png")
         page.click("a.dropdown-toggle")
         page.wait_for_timeout(400)
