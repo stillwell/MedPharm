@@ -98,7 +98,8 @@ def main():
         shoot("billing_history.png")
         for path, name in (("/records", "records.png"), ("/appointments", "appointments.png"),
                            ("/medications", "medications.png"), ("/profile", "profile.png"),
-                           ("/messages", "messages.png")):
+                           ("/messages", "messages.png"),
+                           ("/account/password", "change_password.png")):
             go(path)
             shoot(name)
         go("/messages/new")

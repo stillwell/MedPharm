@@ -68,6 +68,7 @@ def create_token(user_type: str, user_id: int, patient_id: int = None,
                  username: str = "", role: str = "", name: str = "",
                  is_refresh: bool = False) -> str:
     expiry = _REFRESH_EXPIRY_SECONDS if is_refresh else _TOKEN_EXPIRY_SECONDS
+    now = time.time()
     payload = {
         "user_type": user_type,  # "staff" or "patient"
         "user_id": user_id,
@@ -75,8 +76,11 @@ def create_token(user_type: str, user_id: int, patient_id: int = None,
         "username": username,
         "role": role,
         "name": name,
-        "iat": int(time.time()),
-        "exp": int(time.time()) + expiry,
+        "iat": int(now),
+        # Sub-second issue time, so a password reset or deactivation also
+        # revokes tokens issued earlier in the same second.
+        "iat_ms": int(now * 1000),
+        "exp": int(now) + expiry,
         "typ": "refresh" if is_refresh else "access",
     }
     payload_json = json.dumps(payload, separators=(",", ":"))
@@ -109,7 +113,29 @@ def account_is_active(payload: dict) -> bool:
     if db is None:
         return True
     try:
-        return db.is_account_active(payload.get("user_type"), payload.get("user_id"))
+        issued_at = payload.get("iat")
+        if isinstance(payload.get("iat_ms"), (int, float)):
+            issued_at = payload["iat_ms"] / 1000
+        return db.is_account_active(payload.get("user_type"), payload.get("user_id"),
+                                    issued_at=issued_at)
+    except Exception:
+        return False
+
+
+# While an administrator-set temporary password is in place, a token can only
+# be used to replace it (and to set up two-step verification).
+PASSWORD_CHANGE_ENDPOINTS = frozenset({
+    "api.change_own_password", "api.my_mfa_status", "api.my_mfa_setup",
+    "api.my_mfa_confirm",
+})
+
+
+def password_change_pending(payload: dict) -> bool:
+    db = getattr(g, "db_manager", None)
+    if db is None:
+        return False
+    try:
+        return db.must_change_password(payload.get("user_type"), payload.get("user_id"))
     except Exception:
         return False
 
@@ -131,6 +157,10 @@ def token_required(f):
             return jsonify({"error": "Access token required"}), 401
         if not account_is_active(payload):
             return jsonify({"error": "Invalid or expired token"}), 401
+        if (request.endpoint not in PASSWORD_CHANGE_ENDPOINTS
+                and password_change_pending(payload)):
+            return jsonify({"error": "Choose a new password first (POST /api/v1/auth/password)",
+                            "password_change_required": True}), 403
         g.token_payload = payload
         g.current_user_type = payload["user_type"]
         g.current_user_id = payload["user_id"]

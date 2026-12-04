@@ -32,8 +32,9 @@ from database.db_manager import ClaimAlreadyOpenError
 from security.lockout import LockoutTracker, AccountLockedError
 from security.phi import log_phi_access, PHIAccessReason
 from security.rate_limit import AppScopedLimiter, flask_rate_limit, login_rate_capacity
-from security.totp import verify_totp_code
-from security.encryption import decrypt_field
+from security.accounts import (
+    AccountManager, AccountError, AccountHasHistoryError, STAFF, PATIENT,
+)
 
 api_bp = Blueprint("api", __name__, url_prefix="/api/v1")
 
@@ -45,20 +46,22 @@ def _auth_rate_limit(scope: str):
                             capacity=login_rate_capacity(), window_seconds=60)
 
 
+def _accounts() -> AccountManager:
+    return AccountManager(g.db_manager, current_app.config.get("SECURITY_CONFIG"))
+
+
 def _mfa_failure(account_type: str, account_id: int, data: dict):
     """Return an error response when the account has MFA enrolled and the
-    request lacks a valid ``totp_code``; return None when sign-in may go on."""
-    enrolled = g.db_manager.get_mfa_secret(account_type=account_type,
-                                           account_id=account_id)
-    if not enrolled:
+    request lacks a valid ``totp_code`` (an authenticator code, or one of the
+    account's recovery codes); return None when sign-in may go on."""
+    accounts = _accounts()
+    if not accounts.mfa_status(account_type, account_id)["enabled"]:
         return None
-    code = str(data.get("totp_code", "") or "")
+    code = str(data.get("totp_code", "") or data.get("recovery_code", "") or "")
     if not code:
         return jsonify({"error": "MFA code required", "mfa_required": True}), 401
-    secret = decrypt_field(enrolled["secret_encrypted"])
-    if not verify_totp_code(secret or "", code):
+    if not accounts.verify_mfa(account_type, account_id, code):
         return jsonify({"error": "Invalid MFA code", "mfa_required": True}), 401
-    g.db_manager.record_mfa_use(account_type=account_type, account_id=account_id)
     return None
 
 
@@ -154,10 +157,12 @@ def patient_login():
         tracker.record_failure(key)
         _record_login_attempt(username, account_type="patient", successful=False)
         return jsonify({"error": "Invalid credentials"}), 401
-    tracker.record_success(key)
     mfa_error = _mfa_failure("patient", account["id"], data)
     if mfa_error:
+        if data.get("totp_code") or data.get("recovery_code"):
+            tracker.record_failure(key)
         return mfa_error
+    tracker.record_success(key)
 
     patient = g.db_manager.get_portal_patient(account["id"])
     patient_name = patient["full_name"] if patient else username
@@ -181,7 +186,9 @@ def patient_login():
             "username": account["username"],
             "name": patient_name,
             "type": "patient",
-        }
+        },
+        "password_change_required": g.db_manager.must_change_password(
+            "patient", account["id"]),
     })
 
 
@@ -211,10 +218,22 @@ def staff_login():
         tracker.record_failure(key)
         _record_login_attempt(username, account_type="staff", successful=False)
         return jsonify({"error": "Invalid credentials"}), 401
-    tracker.record_success(key)
     mfa_error = _mfa_failure("staff", user.id, data)
     if mfa_error:
+        if data.get("totp_code") or data.get("recovery_code"):
+            tracker.record_failure(key)
+            _record_login_attempt(username, account_type="staff", successful=False)
         return mfa_error
+    tracker.record_success(key)
+    accounts = _accounts()
+    if (accounts.mfa_required_for(user)
+            and not accounts.mfa_status(STAFF, user.id)["enabled"]):
+        return jsonify({
+            "error": "This account needs two-step verification. Set it up by signing in "
+                     "to the MedPharm desktop app first.",
+            "mfa_enrollment_required": True,
+        }), 403
+    accounts.record_staff_login(user.id)
 
     access_token = create_token(
         user_type="staff", user_id=user.id,
@@ -235,8 +254,243 @@ def staff_login():
             "role": user.role.value,
             "name": user.full_name,
             "type": "staff",
-        }
+        },
+        "password_change_required": bool(user.must_change_password),
     })
+
+
+# ── Own account: password and two-step verification ──────────────────────────
+
+def _json_body():
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+@api_bp.route("/auth/password", methods=["POST"])
+@token_required
+def change_own_password():
+    """Change the signed-in account's password. Every other token for the
+    account stops working; sign in again with the new password."""
+    data = _json_body()
+    current, new = data.get("current_password", ""), data.get("new_password", "")
+    if not current or not new:
+        return jsonify({"error": "current_password and new_password are required"}), 400
+    try:
+        if g.current_user_type == "staff":
+            _accounts().change_own_password(g.current_user_id, current, new)
+        else:
+            _accounts().change_own_portal_password(g.current_user_id, current, new)
+    except AccountError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"message": "Password changed. Sign in again with the new password."})
+
+
+@api_bp.route("/auth/mfa", methods=["GET"])
+@staff_required
+def my_mfa_status():
+    return jsonify(_accounts().mfa_status(STAFF, g.current_user_id))
+
+
+@api_bp.route("/auth/mfa/setup", methods=["POST"])
+@staff_required
+def my_mfa_setup():
+    """Start setting up an authenticator app. Returns the secret and an
+    otpauth:// link; nothing changes until /auth/mfa/confirm sees a code."""
+    user = g.db_manager.get_user(g.current_user_id)
+    setup = _accounts().begin_mfa_setup(STAFF, g.current_user_id, user["username"])
+    return jsonify({"secret": setup.secret, "otpauth_uri": setup.uri})
+
+
+@api_bp.route("/auth/mfa/confirm", methods=["POST"])
+@staff_required
+def my_mfa_confirm():
+    code = str(_json_body().get("code", "") or "")
+    try:
+        codes = _accounts().confirm_mfa_setup(STAFF, g.current_user_id, code,
+                                              actor_id=g.current_user_id)
+    except AccountError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"enabled": True, "recovery_codes": codes})
+
+
+def _reauth(data) -> bool:
+    user = g.db_manager.get_user(g.current_user_id)
+    return bool(user and g.db_manager.authenticate_user(user["username"],
+                                                        data.get("password", "")))
+
+
+@api_bp.route("/auth/mfa/recovery-codes", methods=["POST"])
+@staff_required
+def my_mfa_recovery_codes():
+    data = _json_body()
+    if not _reauth(data):
+        return jsonify({"error": "Password required"}), 401
+    try:
+        codes = _accounts().regenerate_recovery_codes(STAFF, g.current_user_id,
+                                                      actor_id=g.current_user_id)
+    except AccountError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"recovery_codes": codes})
+
+
+@api_bp.route("/auth/mfa", methods=["DELETE"])
+@staff_required
+def my_mfa_disable():
+    data = _json_body()
+    accounts = _accounts()
+    if not _reauth(data):
+        return jsonify({"error": "Password required"}), 401
+    user = g.db_manager.get_user(g.current_user_id)
+    if accounts.mfa_required_for(accounts.get_staff(g.current_user_id)):
+        return jsonify({"error": "Two-step verification is required for this account"}), 403
+    if not accounts.verify_mfa(STAFF, g.current_user_id, str(data.get("code", "") or "")):
+        return jsonify({"error": "Invalid MFA code", "mfa_required": True}), 401
+    accounts.disable_mfa(g.current_user_id, STAFF, user["id"])
+    return jsonify({"enabled": False})
+
+
+# ── Account manager (administrators) ─────────────────────────────────────────
+
+_STAFF_FIELDS = ("username", "first_name", "last_name", "email", "phone", "role",
+                 "license_number", "npi", "specialization", "mfa_required")
+
+
+def _account_error(exc: AccountError):
+    if isinstance(exc, AccountHasHistoryError):
+        return jsonify({"error": str(exc), "references": exc.references}), 409
+    message = str(exc)
+    status = 404 if "no longer exists" in message else 400
+    return jsonify({"error": message}), status
+
+
+@api_bp.route("/admin/users", methods=["GET"])
+@roles_required("admin")
+def admin_list_users():
+    include_inactive = request.args.get("include_inactive", "true").lower() != "false"
+    return jsonify({"users": _accounts().list_staff(include_inactive=include_inactive)})
+
+
+@api_bp.route("/admin/users", methods=["POST"])
+@roles_required("admin")
+def admin_create_user():
+    data = _json_body()
+    fields = {k: data[k] for k in _STAFF_FIELDS if k in data}
+    for required in ("username", "first_name", "last_name", "email", "role"):
+        fields.setdefault(required, "")
+    try:
+        user_id = _accounts().create_staff(
+            g.current_user_id, password=str(data.get("password", "") or ""),
+            must_change_password=bool(data.get("must_change_password", True)), **fields)
+    except AccountError as exc:
+        return _account_error(exc)
+    return jsonify({"user": _accounts().get_staff(user_id)}), 201
+
+
+@api_bp.route("/admin/users/<int:user_id>", methods=["GET"])
+@roles_required("admin")
+def admin_get_user(user_id):
+    user = _accounts().get_staff(user_id)
+    if not user:
+        return jsonify({"error": "Not found"}), 404
+    return jsonify({"user": user})
+
+
+@api_bp.route("/admin/users/<int:user_id>", methods=["PUT", "PATCH"])
+@roles_required("admin")
+def admin_update_user(user_id):
+    data = _json_body()
+    if "password" in data:
+        return jsonify({"error": "Use POST /admin/users/<id>/password to set a password"}), 400
+    accounts = _accounts()
+    try:
+        fields = {k: data[k] for k in _STAFF_FIELDS if k in data}
+        if fields:
+            accounts.update_staff(g.current_user_id, user_id, **fields)
+        if "is_active" in data:
+            accounts.set_staff_active(g.current_user_id, user_id, bool(data["is_active"]))
+        if not fields and "is_active" not in data and not accounts.get_staff(user_id):
+            raise AccountError("That account no longer exists.")
+    except AccountError as exc:
+        return _account_error(exc)
+    return jsonify({"user": accounts.get_staff(user_id)})
+
+
+@api_bp.route("/admin/users/<int:user_id>", methods=["DELETE"])
+@roles_required("admin")
+def admin_delete_user(user_id):
+    try:
+        _accounts().delete_staff(g.current_user_id, user_id)
+    except AccountError as exc:
+        return _account_error(exc)
+    return jsonify({"deleted": True})
+
+
+@api_bp.route("/admin/users/<int:user_id>/password", methods=["POST"])
+@roles_required("admin")
+def admin_reset_password(user_id):
+    data = _json_body()
+    try:
+        _accounts().reset_staff_password(
+            g.current_user_id, user_id, str(data.get("password", "") or ""),
+            must_change=bool(data.get("must_change_password", True)))
+    except AccountError as exc:
+        return _account_error(exc)
+    return jsonify({"user": _accounts().get_staff(user_id)})
+
+
+@api_bp.route("/admin/users/<int:user_id>/mfa", methods=["DELETE"])
+@roles_required("admin")
+def admin_remove_mfa(user_id):
+    accounts = _accounts()
+    if not accounts.get_staff(user_id):
+        return jsonify({"error": "Not found"}), 404
+    removed = accounts.disable_mfa(g.current_user_id, STAFF, user_id)
+    return jsonify({"removed": removed, "user": accounts.get_staff(user_id)})
+
+
+@api_bp.route("/admin/portal-accounts", methods=["GET"])
+@roles_required("admin")
+def admin_list_portal_accounts():
+    include_inactive = request.args.get("include_inactive", "true").lower() != "false"
+    return jsonify({"accounts": _accounts().list_portal_accounts(include_inactive)})
+
+
+@api_bp.route("/admin/portal-accounts/<int:account_id>", methods=["PUT", "PATCH"])
+@roles_required("admin")
+def admin_update_portal_account(account_id):
+    data = _json_body()
+    if "is_active" not in data:
+        return jsonify({"error": "Only is_active can be changed"}), 400
+    try:
+        _accounts().set_portal_active(g.current_user_id, account_id, bool(data["is_active"]))
+    except AccountError as exc:
+        return _account_error(exc)
+    account = next((a for a in _accounts().list_portal_accounts() if a["id"] == account_id),
+                   None)
+    return jsonify({"account": account})
+
+
+@api_bp.route("/admin/portal-accounts/<int:account_id>/password", methods=["POST"])
+@roles_required("admin")
+def admin_reset_portal_password(account_id):
+    data = _json_body()
+    try:
+        _accounts().reset_portal_password(
+            g.current_user_id, account_id, str(data.get("password", "") or ""),
+            must_change=bool(data.get("must_change_password", True)))
+    except AccountError as exc:
+        return _account_error(exc)
+    return jsonify({"reset": True})
+
+
+@api_bp.route("/admin/portal-accounts/<int:account_id>", methods=["DELETE"])
+@roles_required("admin")
+def admin_delete_portal_account(account_id):
+    try:
+        _accounts().delete_portal_account(g.current_user_id, account_id)
+    except AccountError as exc:
+        return _account_error(exc)
+    return jsonify({"deleted": True})
 
 
 @api_bp.route("/auth/refresh", methods=["POST"])

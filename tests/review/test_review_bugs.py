@@ -412,7 +412,9 @@ def test_B35_desktop_login_has_no_lockout_or_idle_logoff():
 
 
 def test_B36_security_controls_built_but_not_wired():
-    unused = [n for n in ("flask_rate_limit", "verify_totp_code", "install_phi_redaction_filter")
+    # TOTP codes are checked through AccountManager.verify_mfa (security/accounts.py),
+    # which adds replay protection and recovery codes on top of security/totp.py.
+    unused = [n for n in ("flask_rate_limit", "verify_mfa", "install_phi_redaction_filter")
               if not _callers(n)]
     assert not unused, f"implemented in security/ but never used by the apps: {unused}"
 

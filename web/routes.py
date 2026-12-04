@@ -20,6 +20,7 @@
 MedPharm ERP - Flask Routes (Patient Portal)
 """
 
+import time
 import uuid
 from datetime import date, datetime
 from functools import wraps
@@ -34,6 +35,7 @@ from security.csrf import csrf_required
 from security.rate_limit import AppScopedLimiter, flask_rate_limit, login_rate_capacity
 from security.lockout import LockoutTracker, AccountLockedError
 from security.passwords import validate_password, PasswordPolicy, PasswordPolicyError
+from security.accounts import AccountManager, AccountError
 
 portal_bp = Blueprint("portal", __name__)
 
@@ -74,12 +76,31 @@ def _get_lockout() -> LockoutTracker:
     return _lockout_tracker
 
 
+# Pages a signed-in patient may open while a temporary password is still in place.
+_PASSWORD_CHANGE_ENDPOINTS = {"portal.change_password", "portal.logout"}
+
+
+def _accounts() -> AccountManager:
+    return AccountManager(g.db_manager, current_app.config.get("SECURITY_CONFIG"))
+
+
 def login_required(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
         if "user_id" not in session:
             flash("Please log in to continue.", "warning")
             return redirect(url_for("portal.login"))
+        # An account that was deactivated, or whose password was reset or
+        # changed after this sign-in, is signed out here.
+        if not g.db_manager.is_account_active("patient", session["user_id"],
+                                              issued_at=session.get("login_at", 0)):
+            session.clear()
+            flash("Please log in again.", "warning")
+            return redirect(url_for("portal.login"))
+        if (request.endpoint not in _PASSWORD_CHANGE_ENDPOINTS
+                and g.db_manager.must_change_password("patient", session["user_id"])):
+            flash("Please choose a new password to continue.", "warning")
+            return redirect(url_for("portal.change_password"))
         return f(*args, **kwargs)
     return wrapper
 
@@ -117,6 +138,11 @@ def login():
             session["patient_id"] = account["patient_id"]
             session["username"] = account["username"]
             session["patient_name"] = patient["full_name"] if patient else username
+            session["login_at"] = time.time()
+            if g.db_manager.must_change_password("patient", account["id"]):
+                flash("Your password was reset. Please choose a new one to continue.",
+                      "warning")
+                return redirect(url_for("portal.change_password"))
             flash(f"Welcome back, {session['patient_name']}!", "success")
             return redirect(url_for("portal.dashboard"))
 
@@ -387,6 +413,35 @@ def profile():
 
     return render_template("profile.html",
         patient=patient, insurance=insurance, allergies=allergies)
+
+
+@portal_bp.route("/account/password", methods=["GET", "POST"])
+@login_required
+@_rate_limit_posts("portal-password")
+@csrf_required
+def change_password():
+    accounts = _accounts()
+    forced = g.db_manager.must_change_password("patient", session["user_id"])
+    if request.method == "POST":
+        current = request.form.get("current_password", "")
+        new = request.form.get("new_password", "")
+        confirm = request.form.get("confirm_password", "")
+        if not current or not new:
+            flash("Please fill in your current password and a new one.", "danger")
+        elif new != confirm:
+            flash("The new passwords don't match.", "danger")
+        else:
+            try:
+                accounts.change_own_portal_password(session["user_id"], current, new)
+            except AccountError as exc:
+                flash(str(exc), "danger")
+            else:
+                # Other signed-in browsers stop working; this one carries on.
+                session["login_at"] = time.time()
+                flash("Your password has been changed.", "success")
+                return redirect(url_for("portal.dashboard" if forced else "portal.profile"))
+    return render_template("change_password.html", forced=forced,
+                           rules=accounts.password_rules())
 
 
 # ── API Endpoints ──────────────────────────────────────────────────────────────

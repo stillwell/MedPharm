@@ -29,6 +29,7 @@ Cancel/No, so nothing is saved.
 
 import os
 import sys
+import time
 import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -48,6 +49,7 @@ from catalog import DESKTOP  # noqa: E402
 
 WIDTH, HEIGHT = 1920, 1080
 DEMO_USER, DEMO_PASSWORD = "dr.carter", "doctor123"
+ADMIN_USER, ADMIN_PASSWORD = "admin", "admin123"
 SETTLE_MS = 600
 TIMEOUT_MS = 15000
 
@@ -224,6 +226,7 @@ class Driver:
         db.init_db()
         seed_database(db)
         seed_demo_data(db)
+        self.holder["db"] = db
 
         def open_main():
             w = MainWindow(db)        # blocks in the sign-in dialog
@@ -259,6 +262,10 @@ class Driver:
         yield from self.section(self.symptoms())
         yield from self.section(self.analytics())
         yield from self.section(self.menus())
+        yield from self.section(self.own_account())
+        yield from self.section(self.admin_sign_in())
+        if "window" in self.holder and getattr(self.win, "is_admin", False):
+            yield from self.section(self.accounts())
 
     def dashboard(self):
         self.page(0)
@@ -465,6 +472,119 @@ class Driver:
         yield from self.wait_modal("Logout")
         self.shoot("logout.png")
         yield from self.close_modal_and_wait()
+
+
+    # ── own account (File menu) ──────────────────────────────────────────
+    def own_account(self):
+        self.later(self.win.change_password)
+        yield from self.wait_modal("Change Password")
+        self.shoot("change_password.png")
+        yield from self.close_modal_and_wait()
+        self.later(self.win.two_step_settings)
+        yield from self.wait_modal("Two-Step Verification")
+        self.shoot("two_step.png")
+        yield from self.close_modal_and_wait()
+
+    # ── administrator: two-step sign-in and the Accounts page ────────────
+    def admin_sign_in(self):
+        from security.accounts import AccountManager, STAFF
+        from security.totp import current_totp
+
+        # Turn on two-step verification for the demo administrator in the
+        # throwaway database, using a code from a minute ago so the code typed
+        # at sign-in below isn't refused as a replay.
+        accounts = AccountManager(self.holder["db"])
+        admin = next(u for u in accounts.list_staff() if u["username"] == ADMIN_USER)
+        setup = accounts.begin_mfa_setup(STAFF, admin["id"], ADMIN_USER)
+        earlier = time.time() - 60
+        accounts.confirm_mfa_setup(STAFF, admin["id"], current_totp(setup.secret, now=earlier),
+                                   now=earlier)
+
+        self.win.hide()
+        del self.holder["window"]
+
+        def open_admin():
+            from qt_app.main_window import MainWindow
+            w = MainWindow(self.holder["db"])   # blocks in the sign-in dialog
+            w.setGeometry(0, 0, WIDTH, HEIGHT)
+            w.show()
+            w.raise_()
+            self.holder["window"] = w
+        self.later(open_admin)
+
+        yield from self.wait_modal("Login")
+        login = self.modal()
+        login.username_input.setText(ADMIN_USER)
+        login.password_input.setText(ADMIN_PASSWORD)
+        self.find_button(login, "Sign In").click()
+        yield from self.wait_for(lambda: login.pages.currentIndex() == 1, "code step")
+        self.shoot("login_code.png", login)
+        login.code_input.setText(current_totp(setup.secret))
+        self.later(self.find_button(login, "Verify").click)
+        yield from self.wait_for(
+            lambda: "window" in self.holder and self.win.isVisible(), "admin main window")
+        yield 1500
+
+    @staticmethod
+    def username_row(table, username):
+        return lambda r: table.item(r, 0) is not None and table.item(r, 0).text() == username
+
+    def accounts(self):
+        from security.totp import current_totp
+
+        w = self.win.accounts_widget
+        self.win.navigate_to(self.win.stack.indexOf(w))
+        w.tabs.setCurrentIndex(0)
+        yield SETTLE_MS
+        self.select_row(w.staff_table, self.username_row(w.staff_table, DEMO_USER))
+        yield SETTLE_MS
+        self.shoot("accounts.png")
+
+        self.later(w.add_staff)
+        yield from self.wait_modal("Add Staff Account")
+        self.shoot("accounts_add.png")
+        yield from self.close_modal_and_wait()
+
+        self.later(w.edit_staff)
+        yield from self.wait_modal("Edit Staff Account")
+        self.shoot("accounts_edit.png")
+        yield from self.close_modal_and_wait()
+
+        self.later(w.reset_staff_password)
+        yield from self.wait_modal("Reset Password")
+        self.shoot("accounts_reset_password.png")
+        yield from self.close_modal_and_wait()
+
+        # Deleting an account that has history is refused; it offers Deactivate.
+        self.later(w.delete_staff)
+        yield from self.wait_modal("Delete Account", QMessageBox)
+        self.later(self.modal().button(QMessageBox.StandardButton.Yes).click)
+        yield from self.wait_modal("Can't Delete", QMessageBox)
+        self.shoot("accounts_delete_refused.png")
+        yield from self.close_modal_and_wait()
+
+        # Set up two-step verification for another demo doctor, with a real code.
+        self.select_row(w.staff_table, self.username_row(w.staff_table, "dr.chen"))
+        yield SETTLE_MS
+        self.later(w.staff_mfa)
+        yield from self.wait_modal("Set Up Two-Step", QMessageBox)
+        self.later(self.modal().button(QMessageBox.StandardButton.Yes).click)
+        yield from self.wait_modal("Set Up Two-Step", QDialog)
+        yield from self.wait_for(lambda: not isinstance(self.modal(), QMessageBox), "set-up")
+        dlg = self.modal()
+        self.shoot("accounts_mfa_setup.png")
+        dlg.code.setText(current_totp(dlg.setup.secret))
+        self.later(dlg.confirm)
+        yield from self.wait_modal("Recovery Codes")
+        self.shoot("accounts_recovery_codes.png")
+        self.later(self.find_button(self.modal(), "Saved Them").click)
+        yield from self.wait_for(lambda: self.modal() is None, "set-up to close")
+
+        w.tabs.setCurrentIndex(1)
+        yield SETTLE_MS
+        self.select_row(w.portal_table)
+        yield SETTLE_MS
+        self.shoot("accounts_portal.png")
 
 
 def main():

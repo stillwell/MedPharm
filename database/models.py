@@ -224,6 +224,14 @@ class User(Base):
     specialization = Column(String(200))
     created_at = Column(DateTime, default=_naive_utc_now)
     is_active = Column(Boolean, default=True)
+    # Account manager (Accounts page / /api/v1/admin/users).
+    must_change_password = Column(Boolean, default=False)   # set by an admin reset
+    mfa_required = Column(Boolean, default=False)           # must enrol before use
+    password_changed_at = Column(DateTime)
+    last_login_at = Column(DateTime)
+    # API tokens issued before this moment are refused (password reset,
+    # deactivation, MFA removal).
+    tokens_valid_after = Column(DateTime)
 
     # Relationships
     vitals_recorded = relationship("Vital", back_populates="recorded_by")
@@ -311,6 +319,9 @@ class PatientPortalAccount(Base):
     is_active = Column(Boolean, default=True)
     last_login = Column(DateTime)
     created_at = Column(DateTime, default=_naive_utc_now)
+    must_change_password = Column(Boolean, default=False)   # set by a staff reset
+    password_changed_at = Column(DateTime)
+    tokens_valid_after = Column(DateTime)
 
     patient = relationship("Patient", back_populates="portal_account")
     payments = relationship("Payment", back_populates="portal_account")
@@ -750,7 +761,12 @@ class MFASecret(Base):
     secret_encrypted = Column(String(500), nullable=False)
     enrolled_at = Column(DateTime, default=_naive_utc_now)
     last_used_at = Column(DateTime)
-    backup_codes_json = Column(Text)  # encrypted list of one-time backup codes
+    backup_codes_json = Column(Text)  # encrypted JSON list of SHA-256 hashes of one-time recovery codes
+    # NULL while a set-up is waiting for its first code; only confirmed
+    # secrets are asked for at sign-in.
+    confirmed_at = Column(DateTime)
+    # Time step of the last accepted code, so a code can't be used twice.
+    last_totp_step = Column(Integer)
 
 
 class EmergencyAccessGrantRec(Base):
