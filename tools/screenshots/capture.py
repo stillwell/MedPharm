@@ -94,9 +94,7 @@ def capture_desktop(env, staging):
     # The export dialog opens in the working folder, so give it a neutral one.
     cwd = os.path.join(WORKDIR, "Documents")
     os.makedirs(cwd, exist_ok=True)
-    # No idle lock while the script drives the app. (Only here: the portal
-    # reads the same variable as its session lifetime, and 0 would expire
-    # every portal session at once.)
+    # No idle lock while the script drives the app.
     desktop_env = dict(env, MEDPHARM_IDLE_TIMEOUT="0")
     subprocess.run([sys.executable, os.path.join(HERE, "desktop.py"), staging],
                    env=desktop_env, cwd=cwd, check=True, timeout=900)

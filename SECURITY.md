@@ -79,9 +79,10 @@ safeguards:
 - `security.encryption._singleton` aborts production boot if the
   `cryptography` package is missing **or** `MEDPHARM_FIELD_KEY` is
   unset.
-- Sessions idle-time-out after 15 minutes by default and have an
-  absolute lifetime cap (default 8 × idle = 2 h), configurable via
-  `MEDPHARM_ABSOLUTE_SESSION_LIFETIME`.
+- Sessions idle-time-out after 15 minutes by default
+  (`MEDPHARM_IDLE_TIMEOUT`, in seconds; 0 turns idle sign-out off) and
+  have an absolute lifetime cap (default 8 × idle = 2 h, or 2 h when idle
+  sign-out is off), configurable via `MEDPHARM_ABSOLUTE_SESSION_LIFETIME`.
 - Failed-login lockout: 5 attempts per 15-minute window → 30-minute
   lockout (`security.lockout`).
 - Sliding-window rate limit: 60 req/min/IP by default

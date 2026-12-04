@@ -41,7 +41,7 @@ _HELP_PATH = os.path.join(_QT_RES, "help.html")
 
 from qt_app.styles import STYLESHEET
 from qt_app.dialogs.login_dialog import LoginDialog
-from security.config import _env_int
+from security.config import idle_timeout_from_env
 from qt_app.widgets.dashboard_widget import DashboardWidget
 from qt_app.widgets.patient_widget import PatientWidget
 from qt_app.widgets.prescription_widget import PrescriptionWidget
@@ -100,7 +100,8 @@ class MainWindow(QMainWindow):
 
     # Idle logoff: after MEDPHARM_IDLE_TIMEOUT seconds (default 15 minutes)
     # with no keyboard or mouse activity, hide patient data and ask the same
-    # user to sign in again. Set the variable to 0 to turn the lock off.
+    # user to sign in again. Set the variable to 0 to turn the lock off; a
+    # negative or non-numeric value means the default, as in the portal.
     _ACTIVITY_EVENTS = (
         QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress,
         QEvent.Type.MouseMove, QEvent.Type.Wheel, QEvent.Type.TouchBegin,
@@ -108,7 +109,7 @@ class MainWindow(QMainWindow):
 
     def _setup_idle_lock(self):
         self._locked = False
-        timeout = _env_int("MEDPHARM_IDLE_TIMEOUT", 900)
+        timeout = idle_timeout_from_env()
         self._idle_timer = QTimer(self)
         self._idle_timer.setSingleShot(True)
         self._idle_timer.timeout.connect(self.lock_for_idle)

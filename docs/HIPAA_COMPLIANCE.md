@@ -185,8 +185,8 @@ through the listed environment variables.
 
 | Control                              | Default                     | Env override                      |
 |--------------------------------------|-----------------------------|-----------------------------------|
-| Idle timeout                         | 900 s (15 min)              | `MEDPHARM_IDLE_TIMEOUT`           |
-| Absolute session lifetime cap        | 8 × idle (default 2 h)      | `MEDPHARM_ABSOLUTE_SESSION_LIFETIME` |
+| Idle timeout (0 = off; negative or non-numeric = default) | 900 s (15 min) | `MEDPHARM_IDLE_TIMEOUT`  |
+| Absolute session lifetime cap        | 8 × idle (default 2 h; 2 h when idle timeout is off) | `MEDPHARM_ABSOLUTE_SESSION_LIFETIME` |
 | Lockout threshold                    | 5 failures / 15 min window  | `MEDPHARM_LOCKOUT_THRESHOLD`      |
 | Lockout duration                     | 1800 s (30 min)             | `MEDPHARM_LOCKOUT_DURATION`       |
 | API rate limit (per IP / endpoint)   | 60 req / min                | `MEDPHARM_RATE_LIMIT_PER_MIN`     |
