@@ -156,7 +156,7 @@ Every window of the desktop application and every page of the patient portal, re
 
 ### Desktop application (PyQt6, clinical staff)
 
-Signed in as the demo doctor, `dr.carter`.
+Signed in as the demo doctor, `dr.carter`; the Accounts pages as the demo administrator, `admin`, with two-step verification turned on.
 
 **Sign-in window**
 
@@ -338,6 +338,50 @@ Signed in as the demo doctor, `dr.carter`.
 
 <img src="docs/screenshots/desktop/logout.png" alt="Logout confirmation" width="100%">
 
+**File > Change Password**
+
+<img src="docs/screenshots/desktop/change_password.png" alt="File > Change Password" width="100%">
+
+**File > Two-Step Verification**
+
+<img src="docs/screenshots/desktop/two_step.png" alt="File > Two-Step Verification" width="100%">
+
+**Sign-in: the two-step verification code step**
+
+<img src="docs/screenshots/desktop/login_code.png" alt="Sign-in: the two-step verification code step" width="420">
+
+**Accounts (administrators only): staff accounts**
+
+<img src="docs/screenshots/desktop/accounts.png" alt="Accounts (administrators only): staff accounts" width="100%">
+
+**Accounts > Patient Portal Accounts tab**
+
+<img src="docs/screenshots/desktop/accounts_portal.png" alt="Accounts > Patient Portal Accounts tab" width="100%">
+
+**Add Staff Account dialog**
+
+<img src="docs/screenshots/desktop/accounts_add.png" alt="Add Staff Account dialog" width="100%">
+
+**Edit Staff Account dialog**
+
+<img src="docs/screenshots/desktop/accounts_edit.png" alt="Edit Staff Account dialog" width="100%">
+
+**Reset Password dialog**
+
+<img src="docs/screenshots/desktop/accounts_reset_password.png" alt="Reset Password dialog" width="100%">
+
+**Set Up Two-Step Verification dialog**
+
+<img src="docs/screenshots/desktop/accounts_mfa_setup.png" alt="Set Up Two-Step Verification dialog" width="100%">
+
+**Recovery Codes dialog**
+
+<img src="docs/screenshots/desktop/accounts_recovery_codes.png" alt="Recovery Codes dialog" width="100%">
+
+**Delete refused for an account with history**
+
+<img src="docs/screenshots/desktop/accounts_delete_refused.png" alt="Delete refused for an account with history" width="100%">
+
 ### Patient web portal (Flask)
 
 Signed in as the demo patients `jsmith_portal` and `mjohnson_portal`.
@@ -358,9 +402,9 @@ Signed in as the demo patients `jsmith_portal` and `mjohnson_portal`.
 
 <img src="docs/screenshots/portal/dashboard.png" alt="Patient dashboard" width="100%">
 
-**Account menu (Profile, User Guide, Logout)**
+**Account menu (Profile, Change Password, User Guide, Logout)**
 
-<img src="docs/screenshots/portal/user_menu.png" alt="Account menu (Profile, User Guide, Logout)" width="100%">
+<img src="docs/screenshots/portal/user_menu.png" alt="Account menu (Profile, Change Password, User Guide, Logout)" width="100%">
 
 **My prescriptions**
 
@@ -397,6 +441,10 @@ Signed in as the demo patients `jsmith_portal` and `mjohnson_portal`.
 **Profile**
 
 <img src="docs/screenshots/portal/profile.png" alt="Profile" width="100%">
+
+**Change password**
+
+<img src="docs/screenshots/portal/change_password.png" alt="Change password" width="100%">
 
 **Secure messages**
 
