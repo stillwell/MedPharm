@@ -7,6 +7,10 @@
 Flask>=3.0.0
 SQLAlchemy>=2.0.0
 Werkzeug>=3.0.0
+
+# Field-level encryption of secure messages and other PHI (security/encryption.py).
+cryptography>=42.0.0
+
 flask-cors>=4.0.0
 gunicorn>=21.2.0
 

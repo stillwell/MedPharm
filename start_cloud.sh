@@ -21,8 +21,8 @@ fi
 
 # Set defaults for development
 export MEDPHARM_DB_PATH="${SCRIPT_DIR}/data/medpharm.db"
-export MEDPHARM_DEBUG=${MEDPHARM_DEBUG:-true}
-export MEDPHARM_JWT_SECRET=${MEDPHARM_JWT_SECRET:-dev-secret-do-not-use-in-production}
+export MEDPHARM_DEBUG=${MEDPHARM_DEBUG:-false}
+# MEDPHARM_JWT_SECRET: if unset, the API generates a random one in data/ on first run.
 export MEDPHARM_PORT=${MEDPHARM_PORT:-8080}
 export MEDPHARM_TLS_DIR="${MEDPHARM_TLS_DIR:-${SCRIPT_DIR}/data/tls}"
 export MEDPHARM_TLS_MODE="${MEDPHARM_TLS_MODE:-auto}"

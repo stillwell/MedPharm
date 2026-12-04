@@ -2,6 +2,10 @@ PyQt6>=6.6.0
 Flask>=3.0.0
 SQLAlchemy>=2.0.0
 Werkzeug>=3.0.0
+
+# Field-level encryption of secure messages and other PHI (security/encryption.py).
+cryptography>=42.0.0
+
 matplotlib>=3.8.0
 numpy>=1.26.0
 

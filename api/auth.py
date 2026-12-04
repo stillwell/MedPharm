@@ -35,7 +35,11 @@ from flask import request, jsonify, g
 # ── JWT-like Token Implementation ─────────────────────────────────────────────
 # Uses HMAC-SHA256 for signing. Tokens are base64url-encoded JSON payloads.
 
-_SECRET_KEY = os.environ.get("MEDPHARM_JWT_SECRET", "medpharm-dev-secret-change-in-production")
+from security.config import resolve_jwt_secret
+
+# MEDPHARM_JWT_SECRET when set; otherwise a random secret generated on first
+# run and kept in the data folder. Never a value written in the source.
+_SECRET_KEY = resolve_jwt_secret()
 _TOKEN_EXPIRY_SECONDS = int(os.environ.get("MEDPHARM_TOKEN_EXPIRY", 86400))  # 24 hours
 _REFRESH_EXPIRY_SECONDS = int(os.environ.get("MEDPHARM_REFRESH_EXPIRY", 604800))  # 7 days
 

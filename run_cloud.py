@@ -28,14 +28,15 @@ Usage:
 
 Environment Variables:
     MEDPHARM_DB_PATH         - Path to SQLite database (default: medpharm_erp.db)
-    MEDPHARM_SECRET_KEY      - Flask secret key (auto-generated if not set)
-    MEDPHARM_JWT_SECRET      - JWT signing secret (change in production!)
+    MEDPHARM_SECRET_KEY      - Flask secret key (generated on first run if not set)
+    MEDPHARM_JWT_SECRET      - JWT signing secret (generated on first run if not set)
+    MEDPHARM_SECRETS_DIR     - Where generated secrets are kept (default: the database folder, else data/)
     MEDPHARM_TOKEN_EXPIRY    - Access token lifetime in seconds (default: 86400)
     MEDPHARM_REFRESH_EXPIRY  - Refresh token lifetime in seconds (default: 604800)
     MEDPHARM_CORS_ORIGINS    - Allowed CORS origins (default: * for development)
     MEDPHARM_HOST            - Server bind host (default: 0.0.0.0)
     MEDPHARM_PORT            - Server bind port (default: 8080)
-    MEDPHARM_DEBUG           - Enable debug mode (default: false)
+    MEDPHARM_DEBUG           - Enable debug mode, local connections only (default: false)
 """
 
 import os
@@ -70,6 +71,11 @@ if __name__ == "__main__":
     host = os.environ.get("MEDPHARM_HOST", "0.0.0.0")
     port = int(os.environ.get("MEDPHARM_PORT", 8080))
     debug = os.environ.get("MEDPHARM_DEBUG", "false").lower() in ("true", "1", "yes")
+    # The Werkzeug debugger runs any Python code typed into an error page, so
+    # with debug on the server only listens on this machine.
+    if debug and host not in ("127.0.0.1", "localhost", "::1"):
+        print("  Debug mode is on, so the API only listens on 127.0.0.1.")
+        host = "127.0.0.1"
 
     # ── TLS wiring ────────────────────────────────────────────────────────
     # HIPAA § 164.312(e)(1) — in-transit PHI must be encrypted. Development

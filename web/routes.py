@@ -232,13 +232,12 @@ def request_refill(rx_id):
         return redirect(url_for("portal.prescriptions"))
     refilled = False
     for item in rx.get("items", []):
-        if item["refills_remaining"] > 0:
-            g.db_manager.refill_prescription_item(item["id"])
+        if item["refills_remaining"] > 0 and g.db_manager.refill_prescription_item(item["id"]):
             refilled = True
     if refilled:
         flash("Refill request submitted successfully.", "success")
     else:
-        flash("No refills remaining for this prescription.", "warning")
+        flash("This prescription can't be refilled online. Please contact your pharmacy.", "warning")
     return redirect(url_for("portal.prescription_detail", rx_id=rx_id))
 
 

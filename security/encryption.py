@@ -7,12 +7,13 @@ Uses cryptography.Fernet (AES-128-CBC + HMAC-SHA256) when available. If the
 cryptography package is unavailable we fall back to a built-in AES-GCM-like
 construction over HMAC + PBKDF2 so the module can still be imported in
 development environments that skipped the optional dependency. Production
-MUST install `cryptography` — see requirements-security.txt.
+MUST install `cryptography`, which requirements.txt lists.
 """
 
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import secrets as _secrets
 
@@ -31,6 +32,14 @@ _ENCRYPTED_PREFIX = b"enc_v1::"
 
 class FieldEncryptionError(RuntimeError):
     pass
+
+
+# The key every install used before v1.7.7 when MEDPHARM_FIELD_KEY was unset.
+# It is public (it is derived from this string), so it is only ever used to
+# read data written by those versions, never to encrypt.
+_LEGACY_PUBLIC_DEV_KEY = base64.urlsafe_b64encode(
+    hashlib.sha256(b"medpharm-dev-field-key-do-not-use-in-production").digest()
+).decode("ascii")
 
 
 def _derive_fallback_key(passphrase: str) -> bytes:
@@ -67,6 +76,15 @@ class FieldCipher:
         else:
             self._multi = None
             self._fallback_key = _derive_fallback_key(key)
+        self._fallback_keys_cache = None
+
+    @property
+    def _fallback_keys(self) -> list[bytes]:
+        # Derived on first use only: PBKDF2 is deliberately slow.
+        if self._fallback_keys_cache is None:
+            self._fallback_keys_cache = [
+                _derive_fallback_key(k) for k in [self._key, *self._legacy] if k]
+        return self._fallback_keys_cache
 
     def encrypt(self, plaintext: str | None) -> str | None:
         if plaintext is None or plaintext == "":
@@ -98,20 +116,40 @@ class FieldCipher:
                 pt = self._multi.decrypt(body) if isinstance(self._multi, MultiFernet) else self._multi.decrypt(body)
                 return pt.decode("utf-8")
             except InvalidToken as exc:
+                # Data written by an install that ran without `cryptography`
+                # uses the fallback format; read it so installing the package
+                # doesn't make older messages unreadable.
+                for fkey in self._fallback_keys:
+                    pt = _fallback_decrypt(fkey, body)
+                    if pt is not None:
+                        return pt
                 raise FieldEncryptionError("invalid or tampered ciphertext") from exc
-        # fallback decrypt
+        for fkey in self._fallback_keys:
+            pt = _fallback_decrypt(fkey, body)
+            if pt is not None:
+                return pt
+        raise FieldEncryptionError("integrity check failed")
+
+
+def _fallback_decrypt(fallback_key: bytes, body: bytes) -> str | None:
+    """Decrypt the no-`cryptography` format; None if the key doesn't match."""
+    try:
         raw = base64.urlsafe_b64decode(body)
-        nonce, ct_tag = raw[:16], raw[16:]
-        ct, tag = ct_tag[:-32], ct_tag[-32:]
-        expect = hmac.new(self._fallback_key, nonce + ct, hashlib.sha256).digest()
-        if not hmac.compare_digest(expect, tag):
-            raise FieldEncryptionError("integrity check failed")
-        stream = b""
-        counter = 0
-        while len(stream) < len(ct):
-            stream += hashlib.sha256(self._fallback_key + nonce + counter.to_bytes(4, "big")).digest()
-            counter += 1
-        return bytes(a ^ b for a, b in zip(ct, stream[:len(ct)])).decode("utf-8")
+    except (ValueError, TypeError):
+        return None
+    if len(raw) < 48:
+        return None
+    nonce, ct_tag = raw[:16], raw[16:]
+    ct, tag = ct_tag[:-32], ct_tag[-32:]
+    expect = hmac.new(fallback_key, nonce + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(expect, tag):
+        return None
+    stream = b""
+    counter = 0
+    while len(stream) < len(ct):
+        stream += hashlib.sha256(fallback_key + nonce + counter.to_bytes(4, "big")).digest()
+        counter += 1
+    return bytes(a ^ b for a, b in zip(ct, stream[:len(ct)])).decode("utf-8")
 
 
 _SINGLETON: FieldCipher | None = None
@@ -142,10 +180,23 @@ def _singleton() -> FieldCipher:
                     "one with `python -m security.encryption generate-key` "
                     "and store it in your secret manager."
                 )
-            # Deterministic dev key so the module is usable in local development.
-            key = base64.urlsafe_b64encode(
-                hashlib.sha256(b"medpharm-dev-field-key-do-not-use-in-production").digest()
-            ).decode("ascii")
+            # No key configured: generate a random one on first run and keep
+            # it in the data folder (see security.config.secrets_dir). The old
+            # public dev key stays readable for data written before this fix.
+            from security.config import load_or_create_secret
+            key = load_or_create_secret(".field_key", generate_key)
+            legacy.append(_LEGACY_PUBLIC_DEV_KEY)
+            if os.environ.get("MEDPHARM_DATABASE_URL", "").strip():
+                logging.getLogger("medpharm.security").warning(
+                    "MEDPHARM_FIELD_KEY is not set and the database is shared "
+                    "(MEDPHARM_DATABASE_URL). Set the same MEDPHARM_FIELD_KEY on "
+                    "every machine, or messages written on one machine can't be "
+                    "read on another.")
+        if not _HAVE_CRYPTO:
+            logging.getLogger("medpharm.security").warning(
+                "The 'cryptography' package is not installed; secure messages "
+                "use the development-only fallback cipher. Run "
+                "`pip install -r requirements.txt`.")
         _SINGLETON = FieldCipher(key, legacy)
     return _SINGLETON
 

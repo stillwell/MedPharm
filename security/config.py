@@ -2,12 +2,26 @@
 # Licensed under the GNU General Public License v3.0 or later.
 """Security configuration loader. Validates HIPAA-relevant env vars at boot."""
 
+import logging
 import os
 import secrets
+import tempfile
 from dataclasses import dataclass, field
 
 
 DEFAULT_JWT_SECRET = "medpharm-dev-secret-change-in-production"
+
+# Secret values that have been published in this repository (source code,
+# launch scripts, compose files). A secret equal to one of these is public,
+# so it is treated as if it were not set at all.
+PUBLIC_PLACEHOLDER_SECRETS = frozenset({
+    DEFAULT_JWT_SECRET,
+    "dev-secret-do-not-use-in-production",
+    "change-this-in-production",
+})
+
+_log = logging.getLogger("medpharm.security")
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class SecurityConfigError(RuntimeError):
@@ -72,11 +86,99 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+def secrets_dir() -> str:
+    """Folder for secrets MedPharm generates on first run.
+
+    MEDPHARM_SECRETS_DIR wins; otherwise the folder that holds the SQLite
+    database (MEDPHARM_DB_PATH), which is the persistent volume in the Docker
+    images; otherwise <project>/data, which install.sh creates and .gitignore
+    excludes.
+    """
+    explicit = _env("MEDPHARM_SECRETS_DIR")
+    if explicit:
+        return explicit
+    db_path = _env("MEDPHARM_DB_PATH")
+    if db_path:
+        return os.path.dirname(os.path.abspath(db_path))
+    return os.path.join(_PROJECT_ROOT, "data")
+
+
+def load_or_create_secret(filename: str, generate) -> str:
+    """Return the secret stored in secrets_dir()/filename, creating it with
+    generate() on first use. Creation is atomic, so several processes (for
+    example gunicorn workers) starting together all end up with the same
+    value. If the folder can't be written, a random per-process secret is
+    returned so the app still starts, and a warning is logged."""
+    folder = secrets_dir()
+    path = os.path.join(folder, filename)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = fh.read().strip()
+        if value:
+            return value
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        _log.warning("Could not read %s (%s); using a temporary secret.", path, exc)
+        return generate()
+
+    tmp = None
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        value = generate()
+        fd, tmp = tempfile.mkstemp(prefix=f".{filename}.", dir=folder)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(value + "\n")
+        os.chmod(tmp, 0o600)
+        os.link(tmp, path)          # fails if another process got there first
+        _log.warning("Generated %s. Keep it with your backups.", path)
+        return value
+    except FileExistsError:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError as exc:
+        _log.warning(
+            "Could not save a generated secret to %s (%s). Using a temporary "
+            "one for this process; set MEDPHARM_SECRETS_DIR to a writable "
+            "folder to keep it across restarts.", path, exc)
+        return generate()
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _configured_jwt_secret() -> str | None:
+    """MEDPHARM_JWT_SECRET, unless it is unset or a published placeholder."""
+    value = _env("MEDPHARM_JWT_SECRET")
+    if value in PUBLIC_PLACEHOLDER_SECRETS:
+        _log.warning("MEDPHARM_JWT_SECRET is a published placeholder; ignoring it.")
+        return None
+    return value
+
+
+_JWT_SECRET: str | None = None
+
+
+def resolve_jwt_secret() -> str:
+    """The secret that signs API tokens: MEDPHARM_JWT_SECRET when it is set to
+    a real value, otherwise a random secret generated once per install."""
+    global _JWT_SECRET
+    if _JWT_SECRET is None:
+        _JWT_SECRET = _configured_jwt_secret() or load_or_create_secret(
+            ".jwt_secret", lambda: secrets.token_urlsafe(48))
+    return _JWT_SECRET
+
+
 def load_security_config() -> SecurityConfig:
     env = (_env("MEDPHARM_ENV") or _env("FLASK_ENV") or "development").lower()
 
-    jwt_secret = _env("MEDPHARM_JWT_SECRET") or DEFAULT_JWT_SECRET
-    flask_secret = _env("MEDPHARM_SECRET_KEY") or secrets.token_hex(32)
+    jwt_secret = resolve_jwt_secret()
+    flask_secret = _env("MEDPHARM_SECRET_KEY")
+    if not flask_secret or flask_secret in PUBLIC_PLACEHOLDER_SECRETS:
+        flask_secret = load_or_create_secret(".flask_secret", lambda: secrets.token_hex(32))
     field_key = _env("MEDPHARM_FIELD_KEY") or ""
 
     cfg = SecurityConfig(
@@ -112,10 +214,11 @@ def require_production_secrets(cfg: SecurityConfig) -> list[str]:
     proper secrets configured. Callers decide whether to abort or warn.
     """
     errors: list[str] = []
-    if cfg.jwt_secret == DEFAULT_JWT_SECRET:
+    if _configured_jwt_secret() is None:
         errors.append(
-            "MEDPHARM_JWT_SECRET is using the built-in default. Set a "
-            "cryptographically random 32+ byte secret before production."
+            "MEDPHARM_JWT_SECRET is not set, so a generated per-host secret "
+            "is in use. Set a cryptographically random 32+ byte secret, shared "
+            "by every API host, before production."
         )
     if not cfg.field_encryption_key:
         errors.append(
