@@ -323,12 +323,11 @@ def patient_request_refill(rx_id):
         return jsonify({"error": "Prescription not found"}), 404
     refilled = False
     for item in rx.get("items", []):
-        if item["refills_remaining"] > 0:
-            g.db_manager.refill_prescription_item(item["id"])
+        if item["refills_remaining"] > 0 and g.db_manager.refill_prescription_item(item["id"]):
             refilled = True
     if refilled:
         return jsonify({"message": "Refill request submitted successfully"})
-    return jsonify({"error": "No refills remaining"}), 400
+    return jsonify({"error": "This prescription can't be refilled. Please contact your pharmacy."}), 400
 
 
 # ── Billing ───────────────────────────────────────────────────────────────────

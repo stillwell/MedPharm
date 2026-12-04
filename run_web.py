@@ -74,7 +74,15 @@ def main():
     print("    Username: ewilliams_portal  Password: patient123")
     print("=" * 60)
 
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    host = os.environ.get("MEDPHARM_HOST", "0.0.0.0")
+    # The Werkzeug debugger runs any Python code typed into an error page, so
+    # it stays off unless MEDPHARM_DEBUG asks for it, and then only listens on
+    # this machine.
+    debug = os.environ.get("MEDPHARM_DEBUG", "false").lower() in ("true", "1", "yes")
+    if debug and host not in ("127.0.0.1", "localhost", "::1"):
+        print("  Debug mode is on, so the portal only listens on 127.0.0.1.")
+        host = "127.0.0.1"
+    app.run(host=host, port=5000, debug=debug)
 
 
 if __name__ == "__main__":

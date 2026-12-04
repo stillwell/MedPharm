@@ -23,6 +23,10 @@ Thumbs.db
 
 # Secrets
 .env
+# Generated on first run when the env vars aren't set (security/config.py)
+.jwt_secret
+.flask_secret
+.field_key
 .env.local
 *.env
 

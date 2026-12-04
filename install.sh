@@ -727,6 +727,7 @@ install_python_deps() {
         "SQLAlchemy>=2.0"
         "Werkzeug>=3.0"
         "flask-cors>=4.0"
+        "cryptography>=42.0"
     )
 
     # Analytics dependencies
@@ -937,8 +938,8 @@ if ! python3 -c "import flask_cors" 2>/dev/null; then
 fi
 
 export MEDPHARM_DB_PATH="${SCRIPT_DIR}/data/medpharm.db"
-export MEDPHARM_DEBUG=${MEDPHARM_DEBUG:-true}
-export MEDPHARM_JWT_SECRET=${MEDPHARM_JWT_SECRET:-dev-secret-do-not-use-in-production}
+export MEDPHARM_DEBUG=${MEDPHARM_DEBUG:-false}
+# MEDPHARM_JWT_SECRET: if unset, the API generates a random one in data/ on first run.
 export MEDPHARM_PORT=${MEDPHARM_PORT:-8080}
 
 echo ""

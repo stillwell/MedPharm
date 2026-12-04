@@ -42,7 +42,7 @@ from database.models import (
     Payment, AuditLog, InsuranceClaim, Symptom, Condition,
     UserRole, PrescriptionStatus, AppointmentStatus,
     InvoiceStatus, PaymentStatus, PaymentMethod, InteractionSeverity,
-    InsuranceClaimStatus,
+    InsuranceClaimStatus, DrugSchedule,
     PHIAccessLog, FailedLogin, PasswordHistory, MFASecret,
     EmergencyAccessGrantRec, PatientConsent, ConsentType, ConsentStatus,
     MessageThread, SecureMessage, ProviderNote,
@@ -671,6 +671,10 @@ class DatabaseManager:
                 med = session.get(Medication, item_data["medication_id"])
                 unit_price = float(med.retail_price) if med and med.retail_price else 0
                 qty = item_data.get("quantity", 1)
+                refills = item_data.get("refills_allowed", 0)
+                # 21 CFR 1306.12: Schedule II prescriptions may not be refilled.
+                if med and med.schedule == DrugSchedule.II:
+                    refills = 0
                 pi = PrescriptionItem(
                     prescription_id=rx.id,
                     medication_id=item_data["medication_id"],
@@ -678,7 +682,7 @@ class DatabaseManager:
                     frequency=item_data.get("frequency", ""),
                     duration=item_data.get("duration", ""),
                     quantity=qty,
-                    refills_allowed=item_data.get("refills_allowed", 0),
+                    refills_allowed=refills,
                     instructions=item_data.get("instructions", ""),
                     is_substitution_allowed=item_data.get("is_substitution_allowed", True),
                     unit_price=unit_price,
@@ -726,9 +730,21 @@ class DatabaseManager:
         return False
 
     def refill_prescription_item(self, item_id: int) -> bool:
+        """Use one refill. Returns False when the item may not be refilled:
+        the prescription isn't active, is past its expiry date, the drug is
+        Schedule II (never refillable, 21 CFR 1306.12), or no refills remain."""
         with self.get_session() as session:
             item = session.get(PrescriptionItem, item_id)
-            if item and item.refills_used < item.refills_allowed:
+            if not item:
+                return False
+            rx = item.prescription
+            if not rx or rx.status != PrescriptionStatus.ACTIVE:
+                return False
+            if rx.expiry_date and rx.expiry_date < date.today():
+                return False
+            if item.medication and item.medication.schedule == DrugSchedule.II:
+                return False
+            if item.refills_used < item.refills_allowed:
                 item.refills_used += 1
                 return True
         return False
