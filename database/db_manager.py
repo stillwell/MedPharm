@@ -25,7 +25,7 @@ import json
 import os
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
@@ -236,6 +236,54 @@ class DatabaseManager:
                 conn.execute(text(
                     "CREATE INDEX IF NOT EXISTS ix_users_npi ON users (npi)"))
 
+        self._upgrade_account_columns()
+
+    # Columns the account manager added. Same add-only pattern as above.
+    _ACCOUNT_COLUMNS = {
+        "users": [
+            ("must_change_password", "BOOLEAN DEFAULT FALSE"),
+            ("mfa_required", "BOOLEAN DEFAULT FALSE"),
+            ("password_changed_at", "TIMESTAMP"),
+            ("last_login_at", "TIMESTAMP"),
+            ("tokens_valid_after", "TIMESTAMP"),
+        ],
+        "patient_portal_accounts": [
+            ("must_change_password", "BOOLEAN DEFAULT FALSE"),
+            ("password_changed_at", "TIMESTAMP"),
+            ("tokens_valid_after", "TIMESTAMP"),
+        ],
+        "mfa_secrets": [
+            ("confirmed_at", "TIMESTAMP"),
+            ("last_totp_step", "INTEGER"),
+        ],
+    }
+
+    def _upgrade_account_columns(self):
+        import warnings as _warnings
+        from sqlalchemy import text, inspect
+        from sqlalchemy.exc import SAWarning
+
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore", SAWarning)
+            insp = inspect(self.engine)
+            tables = set(insp.get_table_names())
+            existing = {t: {c["name"] for c in insp.get_columns(t)}
+                        for t in self._ACCOUNT_COLUMNS if t in tables}
+        with self.engine.begin() as conn:
+            for table, cols in self._ACCOUNT_COLUMNS.items():
+                if table not in existing:
+                    continue
+                for name, ddl in cols:
+                    if name in existing[table]:
+                        continue
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    if (table, name) == ("mfa_secrets", "confirmed_at"):
+                        # Secrets enrolled before this column existed were
+                        # already enforced at API sign-in: keep them active.
+                        conn.execute(text(
+                            "UPDATE mfa_secrets SET confirmed_at = "
+                            "COALESCE(enrolled_at, CURRENT_TIMESTAMP)"))
+
     @contextmanager
     def get_session(self):
         session = self._session_factory()
@@ -285,13 +333,34 @@ class DatabaseManager:
                 return result
         return None
 
-    def is_account_active(self, user_type: str, account_id: int) -> bool:
+    def is_account_active(self, user_type: str, account_id: int,
+                          issued_at: int | float | None = None) -> bool:
         """True when the staff user or portal account behind a token still
-        exists and is active, so deactivating an account cuts off its tokens."""
+        exists and is active, so deactivating an account cuts off its tokens.
+
+        With ``issued_at`` (the token's ``iat``, epoch seconds), a token
+        issued before the account's ``tokens_valid_after`` (set when a
+        password is reset or changed, the account is deactivated or its MFA
+        is removed) is refused too."""
         model = User if user_type == "staff" else PatientPortalAccount
         with self.get_session() as session:
             account = session.get(model, account_id)
-            return bool(account and account.is_active)
+            if not (account and account.is_active):
+                return False
+            cutoff = getattr(account, "tokens_valid_after", None)
+            if cutoff is not None and issued_at is not None:
+                cutoff_epoch = int(cutoff.replace(tzinfo=timezone.utc).timestamp())
+                if int(issued_at) < cutoff_epoch:
+                    return False
+            return True
+
+    def must_change_password(self, user_type: str, account_id: int) -> bool:
+        """True when an administrator set a temporary password that the
+        account hasn't replaced yet."""
+        model = User if user_type == "staff" else PatientPortalAccount
+        with self.get_session() as session:
+            account = session.get(model, account_id)
+            return bool(account and account.must_change_password)
 
     # ── User CRUD ──────────────────────────────────────────────────────────
 
@@ -1630,15 +1699,20 @@ class DatabaseManager:
                 account_type=account_type, account_id=account_id,
                 secret_encrypted=secret_encrypted,
                 backup_codes_json=backup_codes_encrypted,
+                confirmed_at=_naive_utc_now(),
             )
             session.add(row)
             session.flush()
             return row.id
 
     def get_mfa_secret(self, *, account_type: str, account_id: int) -> dict | None:
+        """The account's confirmed TOTP secret; a set-up still waiting for
+        its first code doesn't count."""
         with self.get_session() as session:
-            row = session.query(MFASecret).filter_by(
-                account_type=account_type, account_id=account_id
+            row = session.query(MFASecret).filter(
+                MFASecret.account_type == account_type,
+                MFASecret.account_id == account_id,
+                MFASecret.confirmed_at.isnot(None),
             ).first()
             if not row:
                 return None

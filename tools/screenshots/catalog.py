@@ -69,6 +69,17 @@ DESKTOP = [
     ("menu_help.png", "Help menu"),
     ("about.png", "About MedPharm ERP"),
     ("logout.png", "Logout confirmation"),
+    ("change_password.png", "File > Change Password"),
+    ("two_step.png", "File > Two-Step Verification"),
+    ("login_code.png", "Sign-in: the two-step verification code step"),
+    ("accounts.png", "Accounts (administrators only): staff accounts"),
+    ("accounts_portal.png", "Accounts > Patient Portal Accounts tab"),
+    ("accounts_add.png", "Add Staff Account dialog"),
+    ("accounts_edit.png", "Edit Staff Account dialog"),
+    ("accounts_reset_password.png", "Reset Password dialog"),
+    ("accounts_mfa_setup.png", "Set Up Two-Step Verification dialog"),
+    ("accounts_recovery_codes.png", "Recovery Codes dialog"),
+    ("accounts_delete_refused.png", "Delete refused for an account with history"),
 ]
 
 PORTAL = [
@@ -76,7 +87,7 @@ PORTAL = [
     ("login_failed.png", "Sign-in after a wrong password"),
     ("register.png", "Create a portal account"),
     ("dashboard.png", "Patient dashboard"),
-    ("user_menu.png", "Account menu (Profile, User Guide, Logout)"),
+    ("user_menu.png", "Account menu (Profile, Change Password, User Guide, Logout)"),
     ("prescriptions.png", "My prescriptions"),
     ("prescription_detail.png", "Prescription detail and refill request"),
     ("billing.png", "Billing with an outstanding invoice"),
@@ -86,6 +97,7 @@ PORTAL = [
     ("appointments.png", "Appointments"),
     ("medications.png", "My medications"),
     ("profile.png", "Profile"),
+    ("change_password.png", "Change password"),
     ("messages.png", "Secure messages"),
     ("messages_new.png", "New secure message"),
     ("help.png", "User Guide"),
@@ -95,7 +107,8 @@ PORTAL = [
 GROUPS = [
     # (folder, README heading, intro, entries)
     ("desktop", "Desktop application (PyQt6, clinical staff)",
-     "Signed in as the demo doctor, `dr.carter`.", DESKTOP),
+     "Signed in as the demo doctor, `dr.carter`; the Accounts pages as the demo "
+     "administrator, `admin`, with two-step verification turned on.", DESKTOP),
     ("portal", "Patient web portal (Flask)",
      "Signed in as the demo patients `jsmith_portal` and `mjohnson_portal`.", PORTAL),
 ]

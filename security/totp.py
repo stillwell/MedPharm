@@ -56,6 +56,24 @@ def verify_totp_code(secret_b32: str, code: str, *, window: int = 1,
     return False
 
 
+def matching_totp_step(secret_b32: str, code: str, *, window: int = 1,
+                       step: int = 30, digits: int = 6,
+                       now: float | None = None) -> int | None:
+    """Like verify_totp_code, but return the time step the code belongs to
+    (or None), so callers can refuse a code that was already used."""
+    if not code or not secret_b32:
+        return None
+    code = code.strip().replace(" ", "")
+    if len(code) != digits or not code.isdigit():
+        return None
+    now = now if now is not None else time.time()
+    counter = int(now // step)
+    for drift in range(-window, window + 1):
+        if hmac.compare_digest(_hotp(secret_b32, counter + drift, digits), code):
+            return counter + drift
+    return None
+
+
 def generate_totp_uri(secret_b32: str, account_name: str,
                       issuer: str = "MedPharm ERP") -> str:
     label = urllib.parse.quote(f"{issuer}:{account_name}")

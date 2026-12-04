@@ -82,9 +82,12 @@ The 1.7.6 product line carries a series of operator- and engineer-facing improve
 - **Billing** — Invoice management, payment recording, insurance claim submission and processing, and revenue summary
 - **Symptoms & Conditions** — Searchable medical reference database with 30+ symptoms and 25+ conditions, body system filtering, and emergency indicators
 - **Analytics** — Four interactive matplotlib charts: revenue trends, patient demographics, top medications, and provider workload
+- **Accounts (administrators)** — Add, edit, deactivate and delete staff accounts; reset passwords (with a forced change at next sign-in); set up, require or remove two-step verification; and deactivate, reset or delete patient portal sign-ins. Accounts with clinical or audit history can only be deactivated, so their records stay attributable. Every change is written to the hash-chained audit log
+- **Two-step verification** — Authenticator-app codes (TOTP, RFC 6238) with ten single-use recovery codes. A used code can't be replayed, and anyone can turn it on for themselves under **File > Two-Step Verification**; **File > Change Password** changes your own password
 
 ### Cloud REST API (Mobile & Desktop Clients)
 - **JWT Authentication** — HMAC-SHA256 token-based auth with access/refresh tokens, patient and staff login flows
+- **Account management** — Administrator endpoints to add, edit, deactivate, delete and reset staff accounts and patient portal sign-ins; self-service password change and two-step verification. Deactivating an account, resetting or changing its password, or removing its two-step verification stops every token issued before
 - **Patient Self-Service** — Dashboard, prescriptions, billing, records, appointments, medications, profile, notifications
 - **Staff Endpoints** — Dashboard, patient management, prescriptions, appointments, analytics (revenue, demographics, top meds)
 - **Insurance Claims** — Submit claims, view claim status, staff claim processing with approved/denied/paid workflow
@@ -1293,12 +1296,14 @@ The REST API provides JWT-authenticated endpoints for all client platforms:
 - **Insurance Claims:** `POST /api/v1/patient/insurance/claims` to submit, `GET` to list, staff can process via `/staff/insurance/claims/<id>/process`
 - **Reference Data:** `/api/v1/reference/symptoms`, `/reference/conditions`, `/medications/search`
 - **Staff Endpoints:** `/api/v1/staff/dashboard`, `/patients`, `/appointments`, `/prescriptions`, `/analytics/*`
+- **Own account:** `POST /api/v1/auth/password` (change password; required first when `password_change_required` is true in the login reply), and for staff `GET/DELETE /api/v1/auth/mfa`, `POST /auth/mfa/setup`, `POST /auth/mfa/confirm`, `POST /auth/mfa/recovery-codes`. With two-step verification on, staff and patient logins also need `totp_code` (or `recovery_code`)
+- **Account manager (admin role):** `GET/POST /api/v1/admin/users`, `GET/PATCH/DELETE /admin/users/<id>`, `POST /admin/users/<id>/password`, `DELETE /admin/users/<id>/mfa`, `GET /admin/portal-accounts`, `PATCH/DELETE /admin/portal-accounts/<id>`, `POST /admin/portal-accounts/<id>/password`. Deleting an account that has history returns `409` with the references; deactivate it instead
 
 All endpoints require a `Bearer <token>` Authorization header except `/health`, `/auth/*`.
 
 ### Desktop Application — Clinical Staff Workflow
 
-1. **Login** — Authenticate with your staff credentials. Access is role-based (Doctor, Psychiatrist, Pharmacist, Admin).
+1. **Login** — Authenticate with your staff credentials. Access is role-based (Doctor, Psychiatrist, Pharmacist, Admin). If two-step verification is on, enter the 6-digit code from your authenticator app (or a recovery code) on the next step. After an administrator resets your password you're asked to choose a new one first.
 
 2. **Dashboard** — After login, the dashboard shows key performance indicators (active patients, pending prescriptions, today's appointments, monthly revenue), today's schedule, and recent activity. Data refreshes automatically every 60 seconds.
 
@@ -1318,11 +1323,13 @@ All endpoints require a `Bearer <token>` Authorization header except `/health`, 
 
 10. **Analytics** — Four chart panels powered by matplotlib: monthly revenue trends, patient age/gender demographics, top prescribed medications, and provider workload distribution.
 
+11. **Accounts** (administrators only) — The Staff Accounts tab lists every staff sign-in with its role, status, two-step verification and last sign-in. **Add Account** creates one (a generated password and "Ask for a new password at first sign-in" are the defaults), **Edit** changes details, role and whether two-step verification is required, **Reset Password** sets a temporary password, **Set Up Two-Step** enrols someone's phone with them present (or removes it if they've lost it), and **Deactivate** / **Delete** do what they say. You can't deactivate, delete or demote yourself or the last active administrator. The Patient Portal Accounts tab resets, deactivates or deletes portal sign-ins; the patient's chart is never touched.
+
 ### Web Portal — Patient Workflow
 
 1. **Register** — New patients verify their identity using 4 factors: first name, last name, date of birth, and last 4 digits of SSN. These must match an existing patient record in the system. Once verified, create a username and password.
 
-2. **Login** — Log in with your portal credentials.
+2. **Login** — Log in with your portal credentials. If the clinic reset your password, you're asked to choose a new one before anything else. Change it any time from **Change Password** in the account menu or on the Profile page.
 
 3. **Dashboard** — View a summary of active prescriptions, upcoming appointments, and recent invoices at a glance.
 
@@ -1467,6 +1474,7 @@ The implementation lives under [`security/`](security/). Each module names the r
 | `security/encryption.py` | § 164.312(a)(2)(iv), (e)(2)(ii) | Fernet `FieldCipher` for marked PHI columns; refuses to boot in production without `cryptography` and `MEDPHARM_FIELD_KEY`. |
 | `security/passwords.py` | § 164.312(d) | Complexity, history, rotation. PBKDF2-HMAC-SHA256 via Werkzeug. |
 | `security/totp.py` | § 164.312(d) | TOTP MFA. |
+| `security/accounts.py` | § 164.308(a)(3)(ii)(C), (a)(4), § 164.312(a)(1), (d) | Account manager: add, edit, deactivate and delete accounts, password resets, two-step verification set-up with recovery codes and replay protection. Every change is audited. |
 | `security/lockout.py` | § 164.308(a)(5)(ii)(C) | Failed-login monitoring & temporary lockout. |
 | `security/sessions.py` | § 164.312(a)(2)(iii) | Idle timeout + absolute lifetime cap; HSTS, CSP, `SameSite=Lax`, security headers. |
 | `security/csrf.py` | § 164.312(c)(2) | CSRF tokens on every state-changing portal route. |

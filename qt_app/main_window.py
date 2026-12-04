@@ -52,6 +52,7 @@ from qt_app.widgets.billing_widget import BillingWidget
 from qt_app.widgets.symptoms_widget import SymptomsWidget
 from qt_app.widgets.analytics_widget import AnalyticsWidget
 from qt_app.widgets.messages_widget import MessagesWidget
+from qt_app.widgets.accounts_widget import AccountsWidget
 
 
 class MainWindow(QMainWindow):
@@ -67,6 +68,14 @@ class MainWindow(QMainWindow):
         ("Symptoms", "symptoms"),
         ("Analytics", "analytics"),
     ]
+    # Shown to administrators only, after the pages everyone sees.
+    ADMIN_NAV_ITEMS = [
+        ("Accounts", "accounts"),
+    ]
+
+    @property
+    def is_admin(self) -> bool:
+        return bool(self.current_user and self.current_user.role.value == "admin")
 
     def __init__(self, db_manager):
         super().__init__()
@@ -192,7 +201,8 @@ class MainWindow(QMainWindow):
         sidebar_layout.addSpacing(8)
 
         # Nav buttons
-        for i, (label, _) in enumerate(self.NAV_ITEMS):
+        nav_items = self.NAV_ITEMS + (self.ADMIN_NAV_ITEMS if self.is_admin else [])
+        for i, (label, _) in enumerate(nav_items):
             btn = QPushButton(f"  {label}")
             btn.setObjectName("nav_button")
             btn.setCheckable(True)
@@ -238,12 +248,23 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(MessagesWidget(self.db_manager, user_dict))
         self.stack.addWidget(SymptomsWidget(self.db_manager, user_dict))
         self.stack.addWidget(AnalyticsWidget(self.db_manager, user_dict))
+        if self.is_admin:
+            self.accounts_widget = AccountsWidget(self.db_manager, user_dict)
+            self.stack.addWidget(self.accounts_widget)
 
         main_layout.addWidget(self.stack)
 
     def setup_menu(self):
         menubar = self.menuBar()
         file_menu = menubar.addMenu("File")
+
+        password_action = QAction("Change Password...", self)
+        password_action.triggered.connect(self.change_password)
+        file_menu.addAction(password_action)
+        two_step_action = QAction("Two-Step Verification...", self)
+        two_step_action.triggered.connect(self.two_step_settings)
+        file_menu.addAction(two_step_action)
+        file_menu.addSeparator()
 
         logout_action = QAction("Logout", self)
         logout_action.triggered.connect(self.logout)
@@ -298,6 +319,19 @@ class MainWindow(QMainWindow):
         widget = self.stack.currentWidget()
         if hasattr(widget, "refresh_data"):
             widget.refresh_data()
+
+    def change_password(self):
+        from qt_app.dialogs.account_dialogs import ChangePasswordDialog
+        from security.accounts import AccountManager
+        ChangePasswordDialog(AccountManager(self.db_manager), self.current_user,
+                             parent=self).exec()
+
+    def two_step_settings(self):
+        from qt_app.dialogs.account_dialogs import MyTwoStepDialog
+        from security.accounts import AccountManager
+        MyTwoStepDialog(AccountManager(self.db_manager), {"id": self.current_user.id},
+                        parent=self).exec()
+        self.refresh_current()
 
     def refresh_current(self):
         widget = self.stack.currentWidget()
