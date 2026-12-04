@@ -21,6 +21,9 @@ PUBLIC_PLACEHOLDER_SECRETS = frozenset({
 })
 
 _log = logging.getLogger("medpharm.security")
+
+# Idle sign-out after 15 minutes, per HIPAA auto-logoff guidance.
+DEFAULT_IDLE_TIMEOUT_SECONDS = 900
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -35,7 +38,9 @@ class SecurityConfig:
     field_encryption_key: str
     token_expiry_seconds: int = 86400
     refresh_expiry_seconds: int = 604800
-    idle_timeout_seconds: int = 900            # 15 min, per HIPAA auto-logoff guidance
+    # 15 min, per HIPAA auto-logoff guidance. 0 turns idle sign-out off;
+    # the absolute session lifetime cap still applies.
+    idle_timeout_seconds: int = DEFAULT_IDLE_TIMEOUT_SECONDS
     lockout_threshold: int = 5
     lockout_window_seconds: int = 900          # count failures in a 15-min window
     lockout_duration_seconds: int = 1800       # 30-min lockout after threshold
@@ -49,7 +54,8 @@ class SecurityConfig:
     environment: str = "development"
     allowed_hosts: list = field(default_factory=list)
     # Hard ceiling on a single session's lifetime, regardless of activity.
-    # 0 means "8 × idle_timeout_seconds" — the historical default.
+    # 0 means "8 × idle_timeout_seconds" — the historical default — or
+    # 8 × the default idle timeout (2 h) when idle sign-out is off.
     absolute_session_lifetime_seconds: int = 0
     # Strict CSP drops 'unsafe-inline' for scripts; opt-in because it
     # requires every inline <script> in the templates to be moved out.
@@ -77,6 +83,32 @@ def _env_int(name: str, default: int) -> int:
         return int(raw)
     except ValueError:
         return default
+
+
+def _env_seconds(name: str, default: int) -> int:
+    """A duration in whole seconds, 0 or more. A blank, non-numeric or
+    negative value is a mistake, so it falls back to the default (with a
+    warning) rather than being used as-is."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        _log.warning("%s=%r is not a whole number of seconds; using %d.",
+                     name, raw, default)
+        return default
+    if value < 0:
+        _log.warning("%s=%d is negative; using %d.", name, value, default)
+        return default
+    return value
+
+
+def idle_timeout_from_env() -> int:
+    """MEDPHARM_IDLE_TIMEOUT in seconds. 0 turns idle sign-out off (the
+    portal and the desktop app both read it this way); a blank, negative or
+    non-numeric value means the default, 900 seconds (15 minutes)."""
+    return _env_seconds("MEDPHARM_IDLE_TIMEOUT", DEFAULT_IDLE_TIMEOUT_SECONDS)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -187,7 +219,7 @@ def load_security_config() -> SecurityConfig:
         field_encryption_key=field_key,
         token_expiry_seconds=_env_int("MEDPHARM_TOKEN_EXPIRY", 86400),
         refresh_expiry_seconds=_env_int("MEDPHARM_REFRESH_EXPIRY", 604800),
-        idle_timeout_seconds=_env_int("MEDPHARM_IDLE_TIMEOUT", 900),
+        idle_timeout_seconds=idle_timeout_from_env(),
         lockout_threshold=_env_int("MEDPHARM_LOCKOUT_THRESHOLD", 5),
         lockout_window_seconds=_env_int("MEDPHARM_LOCKOUT_WINDOW", 900),
         lockout_duration_seconds=_env_int("MEDPHARM_LOCKOUT_DURATION", 1800),
@@ -200,7 +232,7 @@ def load_security_config() -> SecurityConfig:
         cors_origins=_env("MEDPHARM_CORS_ORIGINS") or "",
         environment=env,
         allowed_hosts=(_env("MEDPHARM_ALLOWED_HOSTS") or "").split(","),
-        absolute_session_lifetime_seconds=_env_int(
+        absolute_session_lifetime_seconds=_env_seconds(
             "MEDPHARM_ABSOLUTE_SESSION_LIFETIME", 0),
         strict_csp=_env_bool("MEDPHARM_STRICT_CSP", False),
         rate_limit_per_minute=_env_int("MEDPHARM_RATE_LIMIT_PER_MIN", 60),

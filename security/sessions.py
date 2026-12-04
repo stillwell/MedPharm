@@ -6,16 +6,23 @@ import time
 from datetime import timedelta
 from flask import Flask, session, g, redirect, url_for, flash, request
 
+from security.config import DEFAULT_IDLE_TIMEOUT_SECONDS
+
 
 def _absolute_lifetime(cfg) -> int:
     """
     Resolve the absolute session-lifetime cap. 0 means
     "8 × idle_timeout_seconds" — historical default — for backwards
-    compatibility with existing deployments.
+    compatibility with existing deployments. When idle sign-out is off
+    (idle timeout 0), the cap is 8 × the default idle timeout (2 hours),
+    so a session never lasts forever and its cookie never expires at once.
     """
     if getattr(cfg, "absolute_session_lifetime_seconds", 0) > 0:
         return cfg.absolute_session_lifetime_seconds
-    return cfg.idle_timeout_seconds * 8
+    idle = cfg.idle_timeout_seconds
+    if idle <= 0:
+        idle = DEFAULT_IDLE_TIMEOUT_SECONDS
+    return idle * 8
 
 
 def apply_session_hardening(app: Flask, cfg) -> None:
@@ -100,6 +107,8 @@ def enforce_idle_timeout(cfg, *, redirect_endpoint: str = "portal.login"):
     before_request handler factory — logs the user out after N seconds of
     inactivity, OR after the absolute session lifetime cap, whichever
     comes first. Attach via `app.before_request(enforce_idle_timeout(cfg))`.
+    An idle timeout of 0 turns the inactivity check off; the absolute cap
+    still applies.
 
     The idle timeout maps to § 164.312(a)(2)(iii) (Automatic Logoff,
     addressable). The absolute cap is a defence-in-depth control for
@@ -114,7 +123,7 @@ def enforce_idle_timeout(cfg, *, redirect_endpoint: str = "portal.login"):
         now = int(time.time())
         last = session.get("_last_seen", now)
         started = session.get("_signed_in_at", now)
-        idle_expired = (now - last) > idle
+        idle_expired = idle > 0 and (now - last) > idle
         absolute_expired = (now - started) > absolute
         if idle_expired or absolute_expired:
             reason = "absolute_lifetime_reached" if absolute_expired else "idle_timeout"
