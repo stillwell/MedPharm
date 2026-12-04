@@ -335,6 +335,82 @@ Signed in as the demo doctor, `dr.carter`.
 
 <img src="docs/screenshots/desktop/logout.png" alt="Logout confirmation" width="100%">
 
+### Patient web portal (Flask)
+
+Signed in as the demo patients `jsmith_portal` and `mjohnson_portal`.
+
+**Patient portal sign-in**
+
+<img src="docs/screenshots/portal/login.png" alt="Patient portal sign-in" width="100%">
+
+**Sign-in after a wrong password**
+
+<img src="docs/screenshots/portal/login_failed.png" alt="Sign-in after a wrong password" width="100%">
+
+**Create a portal account**
+
+<img src="docs/screenshots/portal/register.png" alt="Create a portal account" width="100%">
+
+**Patient dashboard**
+
+<img src="docs/screenshots/portal/dashboard.png" alt="Patient dashboard" width="100%">
+
+**Account menu (Profile, User Guide, Logout)**
+
+<img src="docs/screenshots/portal/user_menu.png" alt="Account menu (Profile, User Guide, Logout)" width="100%">
+
+**My prescriptions**
+
+<img src="docs/screenshots/portal/prescriptions.png" alt="My prescriptions" width="100%">
+
+**Prescription detail and refill request**
+
+<img src="docs/screenshots/portal/prescription_detail.png" alt="Prescription detail and refill request" width="100%">
+
+**Billing with an outstanding invoice**
+
+<img src="docs/screenshots/portal/billing.png" alt="Billing with an outstanding invoice" width="100%">
+
+**Pay an invoice**
+
+<img src="docs/screenshots/portal/billing_pay.png" alt="Pay an invoice" width="100%">
+
+**Payment history**
+
+<img src="docs/screenshots/portal/billing_history.png" alt="Payment history" width="100%">
+
+**Medical records**
+
+<img src="docs/screenshots/portal/records.png" alt="Medical records" width="100%">
+
+**Appointments**
+
+<img src="docs/screenshots/portal/appointments.png" alt="Appointments" width="100%">
+
+**My medications**
+
+<img src="docs/screenshots/portal/medications.png" alt="My medications" width="100%">
+
+**Profile**
+
+<img src="docs/screenshots/portal/profile.png" alt="Profile" width="100%">
+
+**Secure messages**
+
+<img src="docs/screenshots/portal/messages.png" alt="Secure messages" width="100%">
+
+**New secure message**
+
+<img src="docs/screenshots/portal/messages_new.png" alt="New secure message" width="100%">
+
+**User Guide**
+
+<img src="docs/screenshots/portal/help.png" alt="User Guide" width="100%">
+
+**Page not found**
+
+<img src="docs/screenshots/portal/not_found.png" alt="Page not found" width="100%">
+
 <!-- SCREENSHOTS:END -->
 
 ---
