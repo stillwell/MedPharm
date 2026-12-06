@@ -27,8 +27,8 @@ This guide covers building every MedPharm component **from source** on every tar
 | Web Portal | Python 3.10+ | `pip` + `flask` | any | WSGI app |
 | Qt Desktop | Python 3.10+ | `pip` + `PyInstaller` | Linux / macOS / Windows | native binary (optional) |
 | Android | Kotlin 1.9 | Gradle 8, AGP 8 | any | `app-release.apk` / `.aab` |
-| iOS | Swift 5.9+ | Xcode 15 (or GitHub Actions `macos-14`) | macOS — or Linux/Windows via GitHub Actions | `.ipa` (or unsigned `.app` from CI) |
-| macOS | Swift 5.9+ | Xcode 15 (or GitHub Actions `macos-14`) | macOS — or Linux/Windows via GitHub Actions | `.app` (signed on Mac, unsigned from CI) |
+| iOS | Swift 5.9+ | Xcode 16+ (or GitHub Actions `macos-15`) | macOS — or Linux/Windows via GitHub Actions | `.ipa` (or unsigned `.app` from CI) |
+| macOS | Swift 5.9+ | Xcode 16+ (or GitHub Actions `macos-15`) | macOS — or Linux/Windows via GitHub Actions | `.app` (signed on Mac, unsigned from CI) |
 | Windows | C# .NET 8 | `dotnet` SDK | Windows (Linux cross-compile) | `.exe` / `.msi` |
 | Docker API | — | Docker Buildx | any | `enlightec/medpharm-api` |
 | Docker Server | — | Docker Buildx | any | `enlightec/medpharm-server` |
@@ -150,14 +150,16 @@ buildConfigField("String", "API_BASE_URL", "\"https://api.example.com/api/v1/\""
 
 ### Toolchain
 
-* **macOS 13+** build host
-* **Xcode 15+** with the iOS 16 SDK
+* **macOS 14+** build host
+* **Xcode 16+** with the iOS SDK
+* **[XcodeGen](https://github.com/yonaskolb/XcodeGen)** (`brew install xcodegen`): `MedPharm.xcodeproj` is generated from `project.yml` and is not committed
 * Apple Developer account (for signing / TestFlight)
 
 ### CLI build
 
 ```bash
 cd ios/MedPharm
+xcodegen generate
 xcodebuild -project MedPharm.xcodeproj \
   -scheme MedPharm \
   -configuration Release \
@@ -174,7 +176,7 @@ xcodebuild -exportArchive \
 
 ### Xcode GUI build
 
-1. Open `ios/MedPharm/MedPharm.xcodeproj`.
+1. Run `xcodegen generate` in `ios/MedPharm`, then open `ios/MedPharm/MedPharm.xcodeproj`.
 2. Select the **MedPharm** scheme and a signing team.
 3. Product → Archive → Distribute App.
 
@@ -192,7 +194,7 @@ API_BASE_URL = https:/$()/api.example.com/api/v1
 
 No Mac on hand? Three complementary paths, fully documented in [`ios/README.md § Build from Linux`](../ios/README.md#build-from-linux--windows):
 
-* **`ios/build_via_actions.sh`** — runs the [`ios-build.yml`](../.github/workflows/ios-build.yml) workflow on a GitHub-hosted `macos-14` runner via `gh workflow run`, watches it, and downloads the artifacts (`MedPharm-iOS-Simulator.app.zip` for the simulator, `MedPharm-iOS-Device-Unsigned.xcarchive.zip` as a device-build compile-check). Produces installable simulator artifacts; signed-`.ipa` distribution requires you to add Apple Developer secrets to the repo. Requires a GitHub account with a working payment method on file (macOS runners are billed at 10× the Linux rate even for public repos).
+* **`ios/build_via_actions.sh`** — runs the [`ios-build.yml`](../.github/workflows/ios-build.yml) workflow on a GitHub-hosted `macos-15` runner via `gh workflow run`, watches it, and downloads the artifacts (`MedPharm-iOS-Simulator.app.zip` for the simulator, `MedPharm-iOS-Device-Unsigned.xcarchive.zip` as a device-build compile-check). Produces installable simulator artifacts; signed-`.ipa` distribution requires you to add Apple Developer secrets to the repo. Requires a GitHub account with a working payment method on file (macOS runners are billed at 10× the Linux rate even for public repos).
 * **`ios/build_via_cirrus.sh`** — fallback that drives the same build on Cirrus CI (free macOS-on-M1 minutes for public OSS, separate from GitHub billing). Triggers the [`.cirrus.yml`](../.cirrus.yml) tasks. One-time setup: install the [Cirrus CI GitHub App](https://github.com/marketplace/cirrus-ci) on the repo.
 * **`ios/swift_lint.sh`** — runs `swift build` against [`ios/Package.swift`](../ios/Package.swift) using the Apple-shipped Linux Swift toolchain. Compiles the Foundation-only subset (`Models/Models.swift` + `Services/QRConfigParser.swift`) in seconds for fast feedback. Cannot compile any `Views/*.swift` (those import SwiftUI / UIKit / AVFoundation, which are macOS/iOS-only) nor `Services/APIClient.swift` (Keychain via Security framework).
 
@@ -200,12 +202,13 @@ No Mac on hand? Three complementary paths, fully documented in [`ios/README.md �
 
 ## macOS (Swift / Xcode)
 
-Same toolchain as iOS. The macOS project lives at `macos/MedPharm/MedPharm.xcodeproj` and shares `Models/` and `Services/` with the iOS target.
+Same toolchain as iOS. The macOS project is generated at `macos/MedPharm/MedPharm.xcodeproj` from `macos/MedPharm/project.yml` (`xcodegen generate`) and shares `Models/` and `Services/` with the iOS target.
 
 ### CLI build
 
 ```bash
 cd macos/MedPharm
+xcodegen generate
 xcodebuild -project MedPharm.xcodeproj \
   -scheme MedPharm \
   -configuration Release \
@@ -232,7 +235,7 @@ xcrun stapler staple build/app/MedPharm.app
 
 Mirrors the iOS story — see [`macos/README.md § Build from Linux`](../macos/README.md#build-from-linux--windows):
 
-* **`macos/build_via_actions.sh`** — drives [`macos-build.yml`](../.github/workflows/macos-build.yml) on a `macos-14` runner and downloads `MedPharm-macOS.app.zip` (unsigned). Run on a recipient Mac after `xattr -cr MedPharm.app`.
+* **`macos/build_via_actions.sh`** — drives [`macos-build.yml`](../.github/workflows/macos-build.yml) on a `macos-15` runner and downloads `MedPharm-macOS.app.zip` (unsigned). Run on a recipient Mac after `xattr -cr MedPharm.app`.
 * **`macos/build_via_cirrus.sh`** — Cirrus CI fallback when GitHub Actions is billing-blocked. Same artifact, free macOS minutes, no GitHub billing.
 * **`macos/swift_lint.sh`** — `swift build` of the Foundation-only subset on Linux for fast type/Codable checks.
 
@@ -345,7 +348,7 @@ Docker images are built and pushed automatically by `.github/workflows/docker-pu
 | Target | Recommended runner | Command |
 |--------|-------------------|---------|
 | Android | `ubuntu-latest` + `actions/setup-java@v4` (jdk 17) | `./gradlew assembleRelease` |
-| iOS / macOS | `macos-14` + `actions/setup-xcode@v1` | `xcodebuild archive ...` |
+| iOS / macOS | `macos-15` + `brew install xcodegen` | `xcodegen generate && xcodebuild archive ...` |
 | Windows | `windows-latest` + `actions/setup-dotnet@v4` (8.0) | `dotnet publish ...` |
 | Python wheels | `ubuntu-latest` | `python -m build --wheel` |
 

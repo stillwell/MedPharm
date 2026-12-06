@@ -10,7 +10,7 @@
 #
 # Apple's toolchain only runs on macOS, so this script outsources the actual
 # `xcodebuild` to the project's `ios-build.yml` workflow on a GitHub-hosted
-# macos-14 runner. From your perspective on Linux it looks like a single
+# macos-15 runner. From your perspective on Linux it looks like a single
 # command — under the hood it:
 #
 #   1. Triggers the workflow with `gh workflow run`.

@@ -14,7 +14,7 @@ struct ComposeMessageView: View {
     @State private var providers: [ProviderSummary] = []
     @State private var selectedProviderId: Int? = nil
     @State private var subject: String = ""
-    @State private var body: String = ""
+    @State private var messageBody: String = ""
     @State private var isSending = false
     @State private var errorMessage: String?
 
@@ -46,7 +46,7 @@ struct ComposeMessageView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Message").foregroundColor(MPColor.textMuted)
-                TextEditor(text: $body)
+                TextEditor(text: $messageBody)
                     .font(.body)
                     .frame(minHeight: 180)
                     .scrollContentBackground(.hidden)
@@ -86,7 +86,7 @@ struct ComposeMessageView: View {
 
     private var canSend: Bool {
         !subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !messageBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func loadProviders() async {
@@ -104,7 +104,7 @@ struct ComposeMessageView: View {
         defer { isSending = false }
         let request = NewThreadRequest(
             subject: subject.trimmingCharacters(in: .whitespacesAndNewlines),
-            body: body.trimmingCharacters(in: .whitespacesAndNewlines),
+            body: messageBody.trimmingCharacters(in: .whitespacesAndNewlines),
             provider_id: selectedProviderId)
         do {
             let _: NewThreadResponse = try await APIClient.shared.request(

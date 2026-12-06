@@ -46,3 +46,7 @@ ios/**/build/
 macos/**/build/
 *.xcuserstate
 DerivedData/
+
+# XcodeGen output (generated from ios/MedPharm/project.yml and macos/MedPharm/project.yml)
+ios/MedPharm/MedPharm.xcodeproj/
+macos/MedPharm/MedPharm.xcodeproj/

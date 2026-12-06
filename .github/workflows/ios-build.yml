@@ -54,12 +54,14 @@ defaults:
 jobs:
   simulator:
     name: Build for iOS Simulator (unsigned, runnable)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: Select latest stable Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
+      - name: Generate MedPharm.xcodeproj
+        run: |
+          brew install xcodegen
+          xcodegen generate
 
       - name: Show toolchain
         run: |
@@ -98,7 +100,7 @@ jobs:
           ditto -c -k --keepParent "${{ steps.app.outputs.path }}" "${{ runner.temp }}/MedPharm-iOS-Simulator.app.zip"
 
       - name: Upload simulator build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: MedPharm-iOS-Simulator
           path: ${{ runner.temp }}/MedPharm-iOS-Simulator.app.zip
@@ -107,12 +109,14 @@ jobs:
 
   device:
     name: Compile-check for iOS Device (unsigned)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: Select latest stable Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
+      - name: Generate MedPharm.xcodeproj
+        run: |
+          brew install xcodegen
+          xcodegen generate
 
       - name: Compile-check for generic iOS device
         env:
@@ -143,7 +147,7 @@ jobs:
           fi
 
       - name: Upload unsigned device archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: MedPharm-iOS-Device-Unsigned
           path: ${{ runner.temp }}/MedPharm-iOS-Device-Unsigned.xcarchive.zip

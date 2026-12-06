@@ -52,12 +52,14 @@ defaults:
 jobs:
   build:
     name: Build MedPharm.app (unsigned)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - name: Select latest stable Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
+      - name: Generate MedPharm.xcodeproj
+        run: |
+          brew install xcodegen
+          xcodegen generate
 
       - name: Show toolchain
         run: |
@@ -95,7 +97,7 @@ jobs:
           ditto -c -k --keepParent "${{ steps.app.outputs.path }}" "${{ runner.temp }}/MedPharm-macOS.app.zip"
 
       - name: Upload macOS build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: MedPharm-macOS
           path: ${{ runner.temp }}/MedPharm-macOS.app.zip

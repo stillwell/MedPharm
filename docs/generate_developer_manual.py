@@ -1429,10 +1429,10 @@ def chapter_02_stack(styles):
              "API level 26+ (Android 8.0+)"],
             ["iOS (patients)", "Swift 5.9+",
              "SwiftUI, async/await, Keychain Services",
-             "iOS 16+"],
+             "iOS 17+"],
             ["macOS", "Swift 5.9+",
              "SwiftUI, NavigationSplitView",
-             "macOS 13+"],
+             "macOS 14+"],
             ["Windows", "C# / .NET 8",
              "WPF, CommunityToolkit.Mvvm, DPAPI",
              "Windows 10 1809+"],
@@ -3925,7 +3925,7 @@ def chapter_18_android(styles):
 def chapter_19_ios(styles):
     s = chapter_header("19", "iOS (SwiftUI / async-await)", styles)
     s.append(p(
-        "The iOS application is a SwiftUI app targeting iOS 16+. "
+        "The iOS application is a SwiftUI app targeting iOS 17+. "
         "It uses async/await for all networking, NavigationStack "
         "for hierarchical navigation, and the iOS Keychain for "
         "token storage. The code is deliberately short — SwiftUI "

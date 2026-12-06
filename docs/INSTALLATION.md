@@ -30,8 +30,8 @@ This document provides in-depth installation instructions for every MedPharm com
 | Web Portal | Linux, macOS, Windows, Docker, Kubernetes | Python 3.10+ / Flask | `pip`, `enlightec/medpharm-server`, or `kubectl apply -k k8s/` |
 | Qt Desktop App | Linux (X11/Wayland), macOS, Windows | Python 3.10+ / PyQt6 | `pip` |
 | Android Client | Android 8.0+ (API 26) | ART / Kotlin | APK install |
-| iOS Client | iOS 16+ | Swift runtime | TestFlight / Xcode |
-| macOS Client | macOS 13 Ventura+ | Swift runtime | `.app` bundle / Xcode |
+| iOS Client | iOS 17+ | Swift runtime | TestFlight / Xcode |
+| macOS Client | macOS 14 Sonoma+ | Swift runtime | `.app` bundle / Xcode |
 | Windows Client | Windows 10 1809+ | .NET 8 Desktop Runtime | MSI / `dotnet run` |
 
 ---
