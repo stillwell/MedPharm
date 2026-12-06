@@ -29,10 +29,34 @@ from database.models import (
 )
 
 
+def _seed_key(brand_name, strength) -> tuple[str, str]:
+    """Identity of a hand-curated medication: brand name + strength.
+
+    seed_data.py and this module were written separately and both carry
+    some of the same drugs (Januvia 100mg, Depakote 500mg, ...) under
+    different NDC codes. Drug-interaction warnings are stored per
+    medication row, and only seed_data.py's rows have them, so a second
+    copy of the same drug would let a prescriber pick a Depakote that
+    never warns about Lamictal. We match curated rows on brand + strength
+    to keep one copy of each.
+    """
+    return ((brand_name or "").strip().lower(),
+            (strength or "").replace(" ", "").lower())
+
+
 def seed_expanded_data(db_manager: DatabaseManager):
-    """Seed expanded reference data if not already present."""
+    """Seed expanded reference data if not already present.
+
+    Each reference table is filled only when it is empty, so re-running
+    this (every launcher does) never duplicates rows and never brings back
+    rows an operator removed. The extra medications are added on the run
+    that first fills the symptoms table, as before, skipping any whose NDC
+    is already present or that duplicate a hand-curated drug.
+    """
     with db_manager.get_session() as session:
-        if session.query(Symptom).count() > 0:
+        need_symptoms = session.query(Symptom).count() == 0
+        need_conditions = session.query(Condition).count() == 0
+        if not (need_symptoms or need_conditions):
             return
 
         # ── Symptoms Database (80+) ───────────────────────────────────
@@ -254,8 +278,9 @@ def seed_expanded_data(db_manager: DatabaseManager):
                     description="Decreased desire to eat",
                     icd10_codes="R63.0", common_conditions="Depression, Cancer, Infection, Medication"),
         ]
-        session.add_all(symptoms)
-        session.flush()
+        if need_symptoms:
+            session.add_all(symptoms)
+            session.flush()
 
         # ── Conditions Database (60+) ─────────────────────────────────
         conditions = [
@@ -505,8 +530,15 @@ def seed_expanded_data(db_manager: DatabaseManager):
                       typical_medications="Ferrous sulfate, Iron infusion, Vitamin C (absorption aid)",
                       prevalence="~5% of US population"),
         ]
-        session.add_all(conditions)
-        session.flush()
+        if need_conditions:
+            session.add_all(conditions)
+            session.flush()
+
+        if not need_symptoms:
+            # Medications ride with the first symptoms fill (as they always
+            # have); a later run that only repairs conditions adds none.
+            print(f"  Seeded {len(conditions)} conditions (symptoms already present)")
+            return
 
         # ── Additional Medications (30+ more) ─────────────────────────
         extra_meds = [
@@ -738,9 +770,23 @@ def seed_expanded_data(db_manager: DatabaseManager):
             row[0] for row in session.query(Medication.ndc_code)
             .filter(Medication.ndc_code.in_(wanted_ndcs)).all()
         }
-        new_meds = [m for m in extra_meds if m.ndc_code not in existing_ndcs]
+        # Also skip a drug the base seed already has (same brand + strength):
+        # see _seed_key for why a second copy is unsafe.
+        curated = {
+            _seed_key(brand, strength) for brand, strength in
+            session.query(Medication.brand_name, Medication.strength)
+            .filter(Medication.data_source == "seed").all()
+        }
+        new_meds = []
+        for m in extra_meds:
+            key = _seed_key(m.brand_name, m.strength)
+            if m.ndc_code in existing_ndcs or key in curated:
+                continue
+            curated.add(key)
+            new_meds.append(m)
         session.add_all(new_meds)
         session.flush()
-        print(f"  Seeded {len(symptoms)} symptoms, {len(conditions)} conditions, "
+        print(f"  Seeded {len(symptoms)} symptoms, "
+              f"{len(conditions) if need_conditions else 0} conditions, "
               f"{len(new_meds)} additional medications "
-              f"({len(extra_meds) - len(new_meds)} skipped — NDC already present)")
+              f"({len(extra_meds) - len(new_meds)} skipped — already present)")

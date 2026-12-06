@@ -386,6 +386,10 @@ class Medication(Base):
     pharm_classes = Column(Text)
     start_marketing_date = Column(String(10))
     end_marketing_date = Column(String(10))
+    # FDA application the product is marketed under, as the NDC Directory
+    # writes it ("NDA021436", "ANDA076543", "BLA125057"). Links the drug to
+    # its Orange Book entries (OrangeBookProduct.application_number).
+    application_number = Column(String(16), index=True)
 
     # Relationships
     interactions_as_a = relationship("MedicationInteraction", foreign_keys="MedicationInteraction.medication_a_id", back_populates="medication_a")
@@ -407,6 +411,78 @@ class MedicationInteraction(Base):
 
     __table_args__ = (
         UniqueConstraint("medication_a_id", "medication_b_id", name="uq_interaction_pair"),
+    )
+
+
+# ── FDA Orange Book ─────────────────────────────────────────────────────────
+# "Approved Drug Products with Therapeutic Equivalence Evaluations": every
+# FDA-approved small-molecule product with its therapeutic-equivalence (TE)
+# code, patents and marketing exclusivity. Loaded by
+# database/load_fda_data.py (source "orange-book"); each load replaces the
+# previous snapshot. A product is keyed by application type + number +
+# product number; `application_number` ("NDA021436" / "ANDA076543") is the
+# form the NDC Directory uses, so Medication.application_number joins to it.
+
+class OrangeBookProduct(Base):
+    __tablename__ = "orange_book_products"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    appl_type = Column(String(1), nullable=False)          # N = NDA, A = ANDA
+    appl_no = Column(String(6), nullable=False)
+    product_no = Column(String(3), nullable=False)
+    application_number = Column(String(16), nullable=False, index=True)
+    ingredient = Column(String(400), nullable=False, index=True)
+    dosage_form_route = Column(String(200))
+    trade_name = Column(String(200), index=True)
+    applicant = Column(String(100))
+    applicant_full_name = Column(String(300))
+    strength = Column(String(300))
+    te_code = Column(String(20))                           # e.g. AB, AB1, BX
+    approval_date = Column(Date)
+    approval_date_text = Column(String(60))                # as printed, e.g. "Approved Prior to Jan 1, 1982"
+    is_reference_listed_drug = Column(Boolean, default=False)
+    is_reference_standard = Column(Boolean, default=False)
+    market_status = Column(String(8))                      # RX, OTC, DISCN
+
+    __table_args__ = (
+        UniqueConstraint("appl_type", "appl_no", "product_no", name="uq_ob_product"),
+    )
+
+
+class OrangeBookPatent(Base):
+    __tablename__ = "orange_book_patents"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    appl_type = Column(String(1), nullable=False)
+    appl_no = Column(String(6), nullable=False, index=True)
+    product_no = Column(String(3), nullable=False)
+    patent_no = Column(String(20), nullable=False)
+    expires_on = Column(Date)
+    covers_drug_substance = Column(Boolean, default=False)
+    covers_drug_product = Column(Boolean, default=False)
+    use_code = Column(String(20), default="")
+    delist_requested = Column(Boolean, default=False)
+    submitted_on = Column(Date)
+
+    __table_args__ = (
+        UniqueConstraint("appl_type", "appl_no", "product_no", "patent_no",
+                         "use_code", name="uq_ob_patent"),
+    )
+
+
+class OrangeBookExclusivity(Base):
+    __tablename__ = "orange_book_exclusivity"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    appl_type = Column(String(1), nullable=False)
+    appl_no = Column(String(6), nullable=False, index=True)
+    product_no = Column(String(3), nullable=False)
+    code = Column(String(20), nullable=False)               # e.g. NCE, ODE, M-14
+    expires_on = Column(Date)
+
+    __table_args__ = (
+        UniqueConstraint("appl_type", "appl_no", "product_no", "code",
+                         name="uq_ob_exclusivity"),
     )
 
 

@@ -17,11 +17,12 @@
 #       NDC, dose form, route, marketing category, DEA schedule for Rx.
 #       NOT in this dataset: indications, side effects, drug interactions.
 #
-#   FDA Orange Book        https://www.accessdata.fda.gov/cder/orangebook.zip
-#       Approved Rx small-molecule products with patent + exclusivity
-#       data. ~30k product records, ~12k unique active ingredients.
-#       Used here primarily to mark NDC entries as "Rx, FDA-approved
-#       under an NDA / ANDA" with extra metadata.
+#   FDA Orange Book        https://www.fda.gov/media/76860/download
+#       Approved small-molecule products with therapeutic-equivalence
+#       codes, patents and exclusivity. ~30k product records. Loaded into
+#       its own tables (orange_book_products / _patents / _exclusivity),
+#       replaced as a whole on each run; NDC Directory drugs link to it
+#       through medications.application_number ("NDA021436").
 #
 #   NIH DSLD               https://dsld.od.nih.gov/api/...
 #       Dietary Supplement Label Database. ~150k label entries for
@@ -72,7 +73,10 @@ if str(_ROOT) not in sys.path:
 from database.db_manager import DatabaseManager
 from database.models import (
     Medication, DrugSchedule, DrugForm, DrugRoute,
+    OrangeBookProduct, OrangeBookPatent, OrangeBookExclusivity,
 )
+from database.paths import default_db_path
+from database import downloads
 
 
 # Source URLs. The FDA reorganises its hosting periodically; if any of these
@@ -83,6 +87,7 @@ from database.models import (
 NDC_URL = "https://www.accessdata.fda.gov/cder/ndctext.zip"
 ORANGE_BOOK_URL = "https://www.fda.gov/media/76860/download"
 DSLD_API = "https://api.ods.od.nih.gov/dsld/v9/search-filter"
+DSLD_PAGE_DELAY = 0.5        # seconds between API pages; be polite to NIH
 
 CACHE_DIR_DEFAULT = _ROOT / "data" / "fda-cache"
 COMMIT_BATCH = 1000
@@ -197,47 +202,17 @@ class _DownloadError(Exception):
 
 def _download_with_cache(url: str, cache_path: Path,
                           force: bool = False, label: str = "download") -> Path:
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    if cache_path.exists() and cache_path.stat().st_size > 0 and not force:
-        size_mb = cache_path.stat().st_size / 1024 / 1024
-        print(f"  [{label}] cache hit: {cache_path} ({size_mb:.1f} MB)")
-        return cache_path
-    print(f"  [{label}] downloading {url} → {cache_path}")
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "MedPharm-ERP/1.7.6 (load_fda_data.py; +https://github.com/stillwell/MedPharm)",
-    })
+    """Download `url` into the cache, resuming a broken earlier attempt
+    (see database/downloads.py). A complete cached copy is reused unless
+    `force` is set."""
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp, open(cache_path, "wb") as out:
-            total = 0
-            while True:
-                chunk = resp.read(64 * 1024)
-                if not chunk:
-                    break
-                out.write(chunk)
-                total += len(chunk)
-            size_mb = total / 1024 / 1024
-            print(f"  [{label}] downloaded {size_mb:.1f} MB")
-    except urllib.error.HTTPError as exc:
-        # Remove the partial / empty file so the next run doesn't see it as
-        # a cache hit.
-        try:
-            cache_path.unlink()
-        except FileNotFoundError:
-            pass
+        return downloads.fetch(url, cache_path, refresh=force, label=label)
+    except downloads.DownloadError as exc:
         raise _DownloadError(
-            f"{label}: HTTP {exc.code} fetching {url}. "
-            f"FDA reorganises its hosting periodically; if this URL is "
-            f"stale, find the current one on the FDA listing pages cited "
-            f"in the source-URL constants at the top of this file, then "
-            f"edit and re-run."
+            f"{exc}. FDA reorganises its hosting periodically; if this URL "
+            f"is stale, find the current one on the FDA listing pages cited "
+            f"in the source-URL constants at the top of this file."
         ) from exc
-    except urllib.error.URLError as exc:
-        try:
-            cache_path.unlink()
-        except FileNotFoundError:
-            pass
-        raise _DownloadError(f"{label}: {exc.reason}") from exc
-    return cache_path
 
 
 # ── NDC Directory ─────────────────────────────────────────────────────────────
@@ -288,6 +263,7 @@ def _ndc_row_to_medication_kwargs(row: dict) -> Optional[dict]:
     unit = (row.get("ACTIVE_INGRED_UNIT") or row.get("ActiveIngredUnit") or "").strip()
     start_date = (row.get("STARTMARKETINGDATE") or row.get("StartMarketingDate") or "").strip()
     end_date = (row.get("ENDMARKETINGDATE") or row.get("EndMarketingDate") or "").strip()
+    appl_raw = (row.get("APPLICATIONNUMBER") or row.get("ApplicationNumber") or "").strip()
 
     schedule = _map_schedule(sched_raw)
     is_controlled = schedule != DrugSchedule.NONE
@@ -325,36 +301,204 @@ def _ndc_row_to_medication_kwargs(row: dict) -> Optional[dict]:
         pharm_classes=pharm_raw or None,
         start_marketing_date=start_date[:10] or None,
         end_marketing_date=end_date[:10] or None,
+        application_number=appl_raw.upper().replace(" ", "")[:16] or None,
     )
 
 
-# ── Orange Book overlay ───────────────────────────────────────────────────────
-# Orange Book ships with products.txt — same kind of TSV. We use it to
-# enrich existing FDA NDC rows with patent/approval metadata. The Orange
-# Book key is Appl_No + Product_No, not NDC, so this is best-effort matching
-# on (manufacturer, generic name) with strength as a tiebreaker.
+# ── Orange Book ───────────────────────────────────────────────────────────────
+# The Orange Book ZIP holds three "~"-separated text files:
+#   products.txt     one row per approved product (application + product no.)
+#                    with its TE code, RLD/RS flags and RX/OTC/DISCN status
+#   patent.txt       patents listed against each product
+#   exclusivity.txt  marketing exclusivity per product
+# They load into orange_book_products / _patents / _exclusivity (models.py).
+# The NDC Directory's APPLICATIONNUMBER ("NDA021436") is stored on each
+# medication, so a drug links to its Orange Book products by that number.
+
+def _ob_key(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def _iter_ob_file(zf: zipfile.ZipFile, base: str) -> Iterator[dict]:
+    member = next((n for n in zf.namelist()
+                   if Path(n).name.lower() == f"{base}.txt"), None)
+    if not member:
+        raise RuntimeError(f"{base}.txt not found in the Orange Book ZIP")
+    with zf.open(member) as fh:
+        text_stream = io.TextIOWrapper(fh, encoding="windows-1252",
+                                       errors="replace", newline="")
+        reader = csv.reader(text_stream, delimiter="~")
+        header = [_ob_key(h) for h in next(reader, [])]
+        for values in reader:
+            if not any(v.strip() for v in values):
+                continue
+            yield {k: (values[i].strip() if i < len(values) else "")
+                   for i, k in enumerate(header)}
+
 
 def _iter_orange_book_rows(zip_path: Path) -> Iterator[dict]:
+    """products.txt rows (kept for callers of the old helper)."""
     with zipfile.ZipFile(zip_path) as zf:
-        prod_name = next((n for n in zf.namelist()
-                          if n.lower().endswith("products.txt")), None)
-        if not prod_name:
-            raise RuntimeError(f"products.txt not found in {zip_path}")
-        with zf.open(prod_name) as fh:
-            text_stream = io.TextIOWrapper(fh, encoding="windows-1252",
-                                           errors="replace", newline="")
-            reader = csv.DictReader(text_stream, delimiter="~")
-            for row in reader:
-                yield row
+        yield from _iter_ob_file(zf, "products")
+
+
+def _ob_date(text: str):
+    """'Mar 2, 2027' -> date; anything else (e.g. 'Approved Prior to
+    Jan 1, 1982', blank) -> None."""
+    text = (text or "").strip()
+    for fmt in ("%b %d, %Y", "%b %d,%Y", "%m/%d/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _ob_application(appl_type: str, appl_no: str) -> str:
+    return ("NDA" if appl_type.upper() == "N" else "ANDA") + appl_no.zfill(6)
+
+
+def _ob_ids(row: dict) -> Optional[tuple[str, str, str]]:
+    appl_type = row.get("appltype", "").upper()[:1]
+    appl_no = row.get("applno", "")
+    product_no = row.get("productno", "")
+    if appl_type not in ("N", "A") or not appl_no.isdigit() or not product_no.isdigit():
+        return None
+    return appl_type, appl_no.zfill(6), product_no.zfill(3)
+
+
+def _ob_flag(value: str) -> bool:
+    return (value or "").strip().upper() in ("Y", "YES", "TRUE", "1")
+
+
+def parse_orange_book(zip_path: Path, max_rows: Optional[int] = None
+                      ) -> tuple[list[dict], list[dict], list[dict], int]:
+    """Read all three Orange Book files. Returns products, patents,
+    exclusivity (as column dicts, duplicates dropped) and the number of
+    rows skipped as unreadable."""
+    products: dict[tuple, dict] = {}
+    patents: dict[tuple, dict] = {}
+    exclusivity: dict[tuple, dict] = {}
+    skipped = 0
+    with zipfile.ZipFile(zip_path) as zf:
+        for n, row in enumerate(_iter_ob_file(zf, "products")):
+            if max_rows is not None and n >= max_rows:
+                break
+            ids = _ob_ids(row)
+            if ids is None or not row.get("ingredient"):
+                skipped += 1
+                continue
+            appl_type, appl_no, product_no = ids
+            approval_text = row.get("approvaldate", "")
+            products.setdefault(ids, dict(
+                appl_type=appl_type, appl_no=appl_no, product_no=product_no,
+                application_number=_ob_application(appl_type, appl_no),
+                ingredient=row["ingredient"][:400],
+                dosage_form_route=row.get("dfroute", "")[:200] or None,
+                trade_name=row.get("tradename", "")[:200] or None,
+                applicant=row.get("applicant", "")[:100] or None,
+                applicant_full_name=row.get("applicantfullname", "")[:300] or None,
+                strength=row.get("strength", "")[:300] or None,
+                te_code=row.get("tecode", "")[:20] or None,
+                approval_date=_ob_date(approval_text),
+                approval_date_text=approval_text[:60] or None,
+                is_reference_listed_drug=_ob_flag(row.get("rld", "")),
+                is_reference_standard=_ob_flag(row.get("rs", "")),
+                market_status=row.get("type", "").upper()[:8] or None,
+            ))
+        for n, row in enumerate(_iter_ob_file(zf, "patent")):
+            if max_rows is not None and n >= max_rows:
+                break
+            ids = _ob_ids(row)
+            patent_no = row.get("patentno", "")
+            if ids is None or not patent_no:
+                skipped += 1
+                continue
+            use_code = row.get("patentusecode", "")[:20]
+            patents.setdefault(ids + (patent_no, use_code), dict(
+                appl_type=ids[0], appl_no=ids[1], product_no=ids[2],
+                patent_no=patent_no[:20],
+                expires_on=_ob_date(row.get("patentexpiredatetext", "")),
+                covers_drug_substance=_ob_flag(row.get("drugsubstanceflag", "")),
+                covers_drug_product=_ob_flag(row.get("drugproductflag", "")),
+                use_code=use_code,
+                delist_requested=_ob_flag(row.get("delistflag", "")),
+                submitted_on=_ob_date(row.get("submissiondate", "")),
+            ))
+        for n, row in enumerate(_iter_ob_file(zf, "exclusivity")):
+            if max_rows is not None and n >= max_rows:
+                break
+            ids = _ob_ids(row)
+            code = row.get("exclusivitycode", "")
+            if ids is None or not code:
+                skipped += 1
+                continue
+            exclusivity.setdefault(ids + (code,), dict(
+                appl_type=ids[0], appl_no=ids[1], product_no=ids[2],
+                code=code[:20],
+                expires_on=_ob_date(row.get("exclusivitydate", "")),
+            ))
+    return list(products.values()), list(patents.values()), list(exclusivity.values()), skipped
+
+
+def replace_orange_book(db: DatabaseManager, products: list[dict],
+                        patents: list[dict], exclusivity: list[dict]) -> int:
+    """Swap the stored Orange Book for this snapshot in one transaction:
+    on any error nothing changes. Returns how many medications link to the
+    new snapshot through their application number."""
+    from sqlalchemy import delete, func, insert, select
+    with db.get_session() as session:
+        for model in (OrangeBookExclusivity, OrangeBookPatent, OrangeBookProduct):
+            session.execute(delete(model))
+        for model, rows in ((OrangeBookProduct, products),
+                            (OrangeBookPatent, patents),
+                            (OrangeBookExclusivity, exclusivity)):
+            for i in range(0, len(rows), COMMIT_BATCH):
+                session.execute(insert(model), rows[i:i + COMMIT_BATCH])
+        linked = session.execute(
+            select(func.count(Medication.id)).where(
+                Medication.application_number.in_(
+                    select(OrangeBookProduct.application_number)))
+        ).scalar()
+    return linked or 0
 
 
 # ── DSLD (NIH dietary supplements) ────────────────────────────────────────────
 # The DSLD API paginates via from/size. We pull one page at a time and
 # convert each label into a Medication-like row tagged data_source='dsld'.
 
-def _iter_dsld_pages(page_size: int = 100, max_rows: Optional[int] = None
-                     ) -> Iterator[dict]:
-    """Yield DSLD label records from api.ods.od.nih.gov.
+def _dsld_get_page(offset: int, page_size: int, *, retries: int = 4,
+                   backoff: float = 5.0) -> dict:
+    """One page of the DSLD search API, retried on network errors and on
+    server errors (5xx / 429). Raises _DownloadError when it keeps failing."""
+    url = DSLD_API + f"?q=*&from={offset}&size={page_size}&sort_by=_score"
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "MedPharm-ERP/1.7.6 (load_fda_data.py)",
+        "Accept": "application/json",
+    })
+    last: Optional[BaseException] = None
+    for attempt in range(1, retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as exc:
+            last = exc
+            if 400 <= exc.code < 500 and exc.code != 429:
+                break
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            last = exc
+        if attempt < retries:
+            time.sleep(backoff * attempt)
+    reason = (f"HTTP {last.code}" if isinstance(last, urllib.error.HTTPError)
+              else getattr(last, "reason", None) or last)
+    raise _DownloadError(f"dsld: {reason} at label {offset}")
+
+
+def _iter_dsld_pages(page_size: int = 100, max_rows: Optional[int] = None,
+                     *, start: int = 0, state: Optional[dict] = None,
+                     get_page=None) -> Iterator[dict]:
+    """Yield DSLD label records from api.ods.od.nih.gov, starting at
+    label number `start`.
 
     The DSLD v9 API returns ``{"hits": [...flat list...], "stats": {...}}``
     (NOT the Elasticsearch-style ``{"hits": {"hits": [...]}}``).  Each hit
@@ -368,33 +512,40 @@ def _iter_dsld_pages(page_size: int = 100, max_rows: Optional[int] = None
     returns 0 hits even though stats.count is in the hundreds of
     thousands. ``status_id`` was a v8 parameter and is ignored / 0-result
     on v9; left out.
+
+    `state` (if given) is kept up to date with ``offset`` (labels read so
+    far, counting from 0), ``total`` (stats.count from the API, when it
+    sends one), ``done`` (True once the API ran out of labels) and
+    ``error`` (why paging stopped early). cmd_dsld uses it to resume a
+    broken run and to report a partial download as a failure rather than
+    as success.
     """
+    get_page = get_page or _dsld_get_page
+    state = state if state is not None else {}
+    state.update(offset=start, done=False, error=None)
     fetched = 0
-    offset = 0
+    offset = start
     while True:
         if max_rows is not None and fetched >= max_rows:
             return
-        params = f"?q=*&from={offset}&size={page_size}&sort_by=_score"
-        url = DSLD_API + params
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "MedPharm-ERP/1.7.6 (load_fda_data.py)",
-            "Accept": "application/json",
-        })
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                payload = json.load(resp)
-        except urllib.error.HTTPError as exc:
-            print(f"  [dsld] HTTP {exc.code} at offset={offset}; stopping")
+            payload = get_page(offset, page_size)
+        except _DownloadError as exc:
+            state["error"] = str(exc)
             return
+        total = (payload.get("stats") or {}).get("count")
+        if isinstance(total, int):
+            state["total"] = total
         # `hits` is a flat list. Old code did .get("hits", {}).get("hits", [])
         # which works only on Elasticsearch-style nested responses (which
         # this isn't), and fails with "list has no attribute get" on the
         # actual v9 response.
         hits = payload.get("hits") or []
         if not isinstance(hits, list):
-            print(f"  [dsld] unexpected response shape at offset={offset}; stopping")
+            state["error"] = f"dsld: unexpected response shape at label {offset}"
             return
         if not hits:
+            state["done"] = True
             return
         for h in hits:
             if not isinstance(h, dict):
@@ -410,10 +561,12 @@ def _iter_dsld_pages(page_size: int = 100, max_rows: Optional[int] = None
             yield source
             fetched += 1
             if max_rows is not None and fetched >= max_rows:
+                state["offset"] = start + fetched
                 return
         offset += len(hits)
+        state["offset"] = offset
         # Be polite to NIH.
-        time.sleep(0.5)
+        time.sleep(DSLD_PAGE_DELAY)
 
 
 def _dsld_row_to_medication_kwargs(row: dict) -> Optional[dict]:
@@ -510,7 +663,13 @@ class _UpsertStats:
 
 def _upsert_batch(session, batch: list[dict], stats: _UpsertStats) -> None:
     """Upsert by ndc_code. Refuses to overwrite rows whose data_source is
-    not the FDA/DSLD set (so the original hand-curated seed is preserved)."""
+    not the FDA/DSLD set (so the original hand-curated seed is preserved).
+
+    Each row runs in its own savepoint, so one bad row is skipped on its
+    own. A plain session.rollback() here used to throw away every row
+    already added in the batch (while still counting them as inserted),
+    and on PostgreSQL it left the transaction unusable for the rest.
+    """
     fda_sources = {"fda_ndc", "orange_book", "dsld"}
     for kwargs in batch:
         ndc = kwargs.get("ndc_code")
@@ -518,22 +677,24 @@ def _upsert_batch(session, batch: list[dict], stats: _UpsertStats) -> None:
             stats.skipped += 1
             continue
         try:
-            existing = session.query(Medication).filter(
-                Medication.ndc_code == ndc).one_or_none()
-            if existing is None:
-                session.add(Medication(**kwargs))
-                stats.inserted += 1
-                continue
-            if (existing.data_source or "seed") not in fda_sources:
-                # Hand-curated row — leave it alone.
-                stats.skipped += 1
-                continue
-            for k, v in kwargs.items():
-                setattr(existing, k, v)
-            stats.updated += 1
+            with session.begin_nested():
+                existing = session.query(Medication).filter(
+                    Medication.ndc_code == ndc).one_or_none()
+                if existing is None:
+                    session.add(Medication(**kwargs))
+                    session.flush()
+                    stats.inserted += 1
+                    continue
+                if (existing.data_source or "seed") not in fda_sources:
+                    # Hand-curated row — leave it alone.
+                    stats.skipped += 1
+                    continue
+                for k, v in kwargs.items():
+                    setattr(existing, k, v)
+                session.flush()
+                stats.updated += 1
         except Exception as exc:
             stats.errors += 1
-            session.rollback()
             print(f"  [error] ndc={ndc}: {exc}")
 
 
@@ -594,36 +755,96 @@ def cmd_ndc(args, db: DatabaseManager, cache_dir: Path) -> _UpsertStats:
 
 
 def cmd_orange_book(args, db: DatabaseManager, cache_dir: Path) -> _UpsertStats:
-    """Orange Book is currently treated as an enrichment marker only:
-    we touch existing Rx NDC rows by manufacturer + generic-name match
-    and stamp them with marketing_category if missing. A full join on the
-    FDA Application Number would require also loading package.txt; that
-    is out of scope here. The stub stays useful as the future home for
-    that logic."""
+    """Load the FDA Orange Book: approved products with their therapeutic-
+    equivalence codes, patents and exclusivity. Each run replaces the
+    stored snapshot with the current one, so re-running never duplicates
+    and products the FDA has dropped disappear. Drugs from the NDC
+    Directory link to it through their application number."""
     print("\n=== FDA Orange Book ===")
     zip_path = cache_dir / "orangebook.zip"
     _download_with_cache(ORANGE_BOOK_URL, zip_path, force=args.refresh,
-                          label="orange-book")
+                         label="orange-book")
+    products, patents, exclusivity, skipped = parse_orange_book(
+        zip_path, max_rows=args.max_rows)
+    if not products:
+        raise RuntimeError("the Orange Book ZIP held no readable products")
     stats = _UpsertStats()
+    stats.skipped = skipped
+    print(f"  [orange-book] {len(products)} products, {len(patents)} patents, "
+          f"{len(exclusivity)} exclusivity entries"
+          + (f", {skipped} unreadable row(s) skipped" if skipped else ""))
     if args.dry_run:
-        print("  [orange-book] dry-run: parsing only, no DB writes")
-    seen = 0
-    for row in _iter_orange_book_rows(zip_path):
-        seen += 1
-        if args.max_rows is not None and seen >= args.max_rows:
-            break
-    stats.skipped = seen
-    print(f"  [orange-book] inspected {seen} rows; full enrichment is a TODO. "
-          "NDC marketing_category is already populated from the NDC pass.")
+        print("  [orange-book] dry-run: parsed only, no DB writes")
+        return stats
+    linked = replace_orange_book(db, products, patents, exclusivity)
+    stats.inserted = len(products) + len(patents) + len(exclusivity)
+    print(f"  [orange-book] DONE  {linked} medication(s) link to it by "
+          f"application number")
     return stats
 
 
+DSLD_PROGRESS_FILE = "dsld-progress.json"
+
+
 def cmd_dsld(args, db: DatabaseManager, cache_dir: Path) -> _UpsertStats:
+    """Page through every DSLD label.
+
+    The API has no bulk file, so a full pull is a few thousand requests.
+    Progress is saved to <cache>/dsld-progress.json as it goes: if the run
+    breaks, the next one starts a little before where this one stopped
+    (re-reading a page is harmless, rows are keyed on the DSLD id) instead
+    of at the beginning. A run that ends before the API runs out of labels
+    raises _DownloadError, so the installer reports a partial load instead
+    of calling it done.
+    """
     print("\n=== NIH DSLD (dietary supplements) ===")
-    return _stream_into_db(_iter_dsld_pages(max_rows=args.max_rows), db,
-                           _dsld_row_to_medication_kwargs,
-                           label="dsld",
-                           max_rows=args.max_rows, dry_run=args.dry_run)
+    progress = Path(cache_dir) / DSLD_PROGRESS_FILE
+    start = 0
+    resumable = args.max_rows is None and not args.dry_run
+    if resumable and not args.refresh and progress.exists():
+        try:
+            saved = int(json.loads(progress.read_text()).get("offset", 0))
+        except (ValueError, OSError):
+            saved = 0
+        # Step back over the rows that may not have been committed yet.
+        start = max(0, saved - COMMIT_BATCH - 100)
+        if start:
+            print(f"  [dsld] resuming at label {start} (earlier run stopped "
+                  f"near {saved})")
+    state: dict = {}
+
+    def rows():
+        last_saved = start
+        for row in _iter_dsld_pages(max_rows=args.max_rows, start=start,
+                                    state=state):
+            yield row
+            if resumable and state["offset"] - last_saved >= COMMIT_BATCH:
+                progress.parent.mkdir(parents=True, exist_ok=True)
+                progress.write_text(json.dumps({"offset": state["offset"]}))
+                last_saved = state["offset"]
+
+    stats = _stream_into_db(rows(), db, _dsld_row_to_medication_kwargs,
+                            label="dsld",
+                            max_rows=args.max_rows, dry_run=args.dry_run)
+    if args.max_rows is not None:
+        return stats
+    if state.get("done"):
+        if progress.exists():
+            progress.unlink()
+        total = state.get("total")
+        if isinstance(total, int) and state.get("offset", 0) < total:
+            # The API says there are more labels than it will page through.
+            raise _DownloadError(
+                f"dsld: the API stopped returning labels at "
+                f"{state.get('offset', 0)} of the {total} it reports")
+        return stats
+    if resumable:
+        progress.parent.mkdir(parents=True, exist_ok=True)
+        progress.write_text(json.dumps({"offset": state.get("offset", start)}))
+    raise _DownloadError(
+        f"{state.get('error') or 'dsld: stopped early'}; loaded labels "
+        f"are kept and the next run resumes from label "
+        f"{state.get('offset', start)}")
 
 
 def cmd_prune_stale(args, db: DatabaseManager) -> None:
@@ -647,8 +868,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                                             "prune-stale"],
                         help="Which source to load (or 'all' for every source)")
     parser.add_argument("--db-path", default=None,
-                        help="SQLite DB path (default: $MEDPHARM_DB_PATH or "
-                             "medpharm_erp.db in the repo root)")
+                        help="SQLite DB path (default: the one the apps use, "
+                             "see database/paths.py)")
     parser.add_argument("--database-url", default=None,
                         help="Full SQLAlchemy URL (e.g. postgresql+psycopg://...); "
                              "overrides --db-path / MEDPHARM_DB_PATH. "
@@ -663,9 +884,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                         help="Parse and report; do not write to the DB")
     args = parser.parse_args(argv)
 
-    db_path = (args.db_path
-               or os.environ.get("MEDPHARM_DB_PATH")
-               or str(_ROOT / "medpharm_erp.db"))
+    # Same database the desktop app, portal and API open (database/paths.py).
+    # This used to fall back to <repo>/medpharm_erp.db, which on a fresh
+    # install is a second, empty file; worse, once it exists the launchers
+    # switch to it and the installed data seems to vanish.
+    db_path = args.db_path or default_db_path()
     database_url = args.database_url or os.environ.get("MEDPHARM_DATABASE_URL")
     cache_dir = Path(args.cache_dir)
 
