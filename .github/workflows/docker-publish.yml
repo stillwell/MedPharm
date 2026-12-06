@@ -80,6 +80,7 @@ jobs:
           python -m py_compile database/seed_data.py
           python -m py_compile database/seed_expanded.py
           python -m py_compile database/install_seeds.py
+          python -m py_compile database/downloads.py
           python -m py_compile web/app.py
           python -m py_compile web/routes.py
 

@@ -74,6 +74,7 @@ from database.models import (
     Medication, DrugSchedule, DrugForm, DrugRoute,
 )
 from database.paths import default_db_path
+from database import downloads
 
 
 # Source URLs. The FDA reorganises its hosting periodically; if any of these
@@ -84,6 +85,7 @@ from database.paths import default_db_path
 NDC_URL = "https://www.accessdata.fda.gov/cder/ndctext.zip"
 ORANGE_BOOK_URL = "https://www.fda.gov/media/76860/download"
 DSLD_API = "https://api.ods.od.nih.gov/dsld/v9/search-filter"
+DSLD_PAGE_DELAY = 0.5        # seconds between API pages; be polite to NIH
 
 CACHE_DIR_DEFAULT = _ROOT / "data" / "fda-cache"
 COMMIT_BATCH = 1000
@@ -198,47 +200,17 @@ class _DownloadError(Exception):
 
 def _download_with_cache(url: str, cache_path: Path,
                           force: bool = False, label: str = "download") -> Path:
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    if cache_path.exists() and cache_path.stat().st_size > 0 and not force:
-        size_mb = cache_path.stat().st_size / 1024 / 1024
-        print(f"  [{label}] cache hit: {cache_path} ({size_mb:.1f} MB)")
-        return cache_path
-    print(f"  [{label}] downloading {url} → {cache_path}")
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "MedPharm-ERP/1.7.6 (load_fda_data.py; +https://github.com/stillwell/MedPharm)",
-    })
+    """Download `url` into the cache, resuming a broken earlier attempt
+    (see database/downloads.py). A complete cached copy is reused unless
+    `force` is set."""
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp, open(cache_path, "wb") as out:
-            total = 0
-            while True:
-                chunk = resp.read(64 * 1024)
-                if not chunk:
-                    break
-                out.write(chunk)
-                total += len(chunk)
-            size_mb = total / 1024 / 1024
-            print(f"  [{label}] downloaded {size_mb:.1f} MB")
-    except urllib.error.HTTPError as exc:
-        # Remove the partial / empty file so the next run doesn't see it as
-        # a cache hit.
-        try:
-            cache_path.unlink()
-        except FileNotFoundError:
-            pass
+        return downloads.fetch(url, cache_path, refresh=force, label=label)
+    except downloads.DownloadError as exc:
         raise _DownloadError(
-            f"{label}: HTTP {exc.code} fetching {url}. "
-            f"FDA reorganises its hosting periodically; if this URL is "
-            f"stale, find the current one on the FDA listing pages cited "
-            f"in the source-URL constants at the top of this file, then "
-            f"edit and re-run."
+            f"{exc}. FDA reorganises its hosting periodically; if this URL "
+            f"is stale, find the current one on the FDA listing pages cited "
+            f"in the source-URL constants at the top of this file."
         ) from exc
-    except urllib.error.URLError as exc:
-        try:
-            cache_path.unlink()
-        except FileNotFoundError:
-            pass
-        raise _DownloadError(f"{label}: {exc.reason}") from exc
-    return cache_path
 
 
 # ── NDC Directory ─────────────────────────────────────────────────────────────
@@ -353,9 +325,38 @@ def _iter_orange_book_rows(zip_path: Path) -> Iterator[dict]:
 # The DSLD API paginates via from/size. We pull one page at a time and
 # convert each label into a Medication-like row tagged data_source='dsld'.
 
-def _iter_dsld_pages(page_size: int = 100, max_rows: Optional[int] = None
-                     ) -> Iterator[dict]:
-    """Yield DSLD label records from api.ods.od.nih.gov.
+def _dsld_get_page(offset: int, page_size: int, *, retries: int = 4,
+                   backoff: float = 5.0) -> dict:
+    """One page of the DSLD search API, retried on network errors and on
+    server errors (5xx / 429). Raises _DownloadError when it keeps failing."""
+    url = DSLD_API + f"?q=*&from={offset}&size={page_size}&sort_by=_score"
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "MedPharm-ERP/1.7.6 (load_fda_data.py)",
+        "Accept": "application/json",
+    })
+    last: Optional[BaseException] = None
+    for attempt in range(1, retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as exc:
+            last = exc
+            if 400 <= exc.code < 500 and exc.code != 429:
+                break
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            last = exc
+        if attempt < retries:
+            time.sleep(backoff * attempt)
+    reason = (f"HTTP {last.code}" if isinstance(last, urllib.error.HTTPError)
+              else getattr(last, "reason", None) or last)
+    raise _DownloadError(f"dsld: {reason} at label {offset}")
+
+
+def _iter_dsld_pages(page_size: int = 100, max_rows: Optional[int] = None,
+                     *, start: int = 0, state: Optional[dict] = None,
+                     get_page=None) -> Iterator[dict]:
+    """Yield DSLD label records from api.ods.od.nih.gov, starting at
+    label number `start`.
 
     The DSLD v9 API returns ``{"hits": [...flat list...], "stats": {...}}``
     (NOT the Elasticsearch-style ``{"hits": {"hits": [...]}}``).  Each hit
@@ -369,33 +370,40 @@ def _iter_dsld_pages(page_size: int = 100, max_rows: Optional[int] = None
     returns 0 hits even though stats.count is in the hundreds of
     thousands. ``status_id`` was a v8 parameter and is ignored / 0-result
     on v9; left out.
+
+    `state` (if given) is kept up to date with ``offset`` (labels read so
+    far, counting from 0), ``total`` (stats.count from the API, when it
+    sends one), ``done`` (True once the API ran out of labels) and
+    ``error`` (why paging stopped early). cmd_dsld uses it to resume a
+    broken run and to report a partial download as a failure rather than
+    as success.
     """
+    get_page = get_page or _dsld_get_page
+    state = state if state is not None else {}
+    state.update(offset=start, done=False, error=None)
     fetched = 0
-    offset = 0
+    offset = start
     while True:
         if max_rows is not None and fetched >= max_rows:
             return
-        params = f"?q=*&from={offset}&size={page_size}&sort_by=_score"
-        url = DSLD_API + params
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "MedPharm-ERP/1.7.6 (load_fda_data.py)",
-            "Accept": "application/json",
-        })
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                payload = json.load(resp)
-        except urllib.error.HTTPError as exc:
-            print(f"  [dsld] HTTP {exc.code} at offset={offset}; stopping")
+            payload = get_page(offset, page_size)
+        except _DownloadError as exc:
+            state["error"] = str(exc)
             return
+        total = (payload.get("stats") or {}).get("count")
+        if isinstance(total, int):
+            state["total"] = total
         # `hits` is a flat list. Old code did .get("hits", {}).get("hits", [])
         # which works only on Elasticsearch-style nested responses (which
         # this isn't), and fails with "list has no attribute get" on the
         # actual v9 response.
         hits = payload.get("hits") or []
         if not isinstance(hits, list):
-            print(f"  [dsld] unexpected response shape at offset={offset}; stopping")
+            state["error"] = f"dsld: unexpected response shape at label {offset}"
             return
         if not hits:
+            state["done"] = True
             return
         for h in hits:
             if not isinstance(h, dict):
@@ -411,10 +419,12 @@ def _iter_dsld_pages(page_size: int = 100, max_rows: Optional[int] = None
             yield source
             fetched += 1
             if max_rows is not None and fetched >= max_rows:
+                state["offset"] = start + fetched
                 return
         offset += len(hits)
+        state["offset"] = offset
         # Be polite to NIH.
-        time.sleep(0.5)
+        time.sleep(DSLD_PAGE_DELAY)
 
 
 def _dsld_row_to_medication_kwargs(row: dict) -> Optional[dict]:
@@ -627,12 +637,68 @@ def cmd_orange_book(args, db: DatabaseManager, cache_dir: Path) -> _UpsertStats:
     return stats
 
 
+DSLD_PROGRESS_FILE = "dsld-progress.json"
+
+
 def cmd_dsld(args, db: DatabaseManager, cache_dir: Path) -> _UpsertStats:
+    """Page through every DSLD label.
+
+    The API has no bulk file, so a full pull is a few thousand requests.
+    Progress is saved to <cache>/dsld-progress.json as it goes: if the run
+    breaks, the next one starts a little before where this one stopped
+    (re-reading a page is harmless, rows are keyed on the DSLD id) instead
+    of at the beginning. A run that ends before the API runs out of labels
+    raises _DownloadError, so the installer reports a partial load instead
+    of calling it done.
+    """
     print("\n=== NIH DSLD (dietary supplements) ===")
-    return _stream_into_db(_iter_dsld_pages(max_rows=args.max_rows), db,
-                           _dsld_row_to_medication_kwargs,
-                           label="dsld",
-                           max_rows=args.max_rows, dry_run=args.dry_run)
+    progress = Path(cache_dir) / DSLD_PROGRESS_FILE
+    start = 0
+    resumable = args.max_rows is None and not args.dry_run
+    if resumable and not args.refresh and progress.exists():
+        try:
+            saved = int(json.loads(progress.read_text()).get("offset", 0))
+        except (ValueError, OSError):
+            saved = 0
+        # Step back over the rows that may not have been committed yet.
+        start = max(0, saved - COMMIT_BATCH - 100)
+        if start:
+            print(f"  [dsld] resuming at label {start} (earlier run stopped "
+                  f"near {saved})")
+    state: dict = {}
+
+    def rows():
+        last_saved = start
+        for row in _iter_dsld_pages(max_rows=args.max_rows, start=start,
+                                    state=state):
+            yield row
+            if resumable and state["offset"] - last_saved >= COMMIT_BATCH:
+                progress.parent.mkdir(parents=True, exist_ok=True)
+                progress.write_text(json.dumps({"offset": state["offset"]}))
+                last_saved = state["offset"]
+
+    stats = _stream_into_db(rows(), db, _dsld_row_to_medication_kwargs,
+                            label="dsld",
+                            max_rows=args.max_rows, dry_run=args.dry_run)
+    if args.max_rows is not None:
+        return stats
+    if state.get("done"):
+        if progress.exists():
+            progress.unlink()
+        total = state.get("total")
+        if isinstance(total, int) and state.get("offset", 0) < total:
+            # The API says there are more labels than it will page through.
+            raise _DownloadError(
+                f"dsld: the API stopped returning labels at "
+                f"{state.get('offset', 0)} of the {total} it reports")
+        return stats
+    if resumable:
+        progress.parent.mkdir(parents=True, exist_ok=True)
+        progress.write_text(json.dumps({"offset": state.get("offset", start)}))
+    raise _DownloadError(
+        f"{state.get('error') or 'dsld: stopped early'}; loaded labels "
+        f"are kept and the next run resumes from label "
+        f"{state.get('offset', start)}")
 
 
 def cmd_prune_stale(args, db: DatabaseManager) -> None:

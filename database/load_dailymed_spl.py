@@ -32,12 +32,13 @@
 # Resumability: an `dailymed_ingest_log` table tracks SHA-256 + last-modified
 # per setid so a crashed run picks up where it left off.
 #
-# Scale: a full DailyMed download is ~50 GB across hundreds of monthly ZIPs.
-# That is intentionally NOT downloaded by this script — the operator picks
-# what they want to ingest:
-#   - For a focused load (50–500 most-prescribed drugs):  fetch --top=500
-#   - For everything ever approved:                       parse on the
-#                                                         downloaded bulk
+# Scale: the full release (every label DailyMed publishes) is a few dozen
+# ZIP files, tens of gigabytes in all. Pick what to ingest:
+#   - For a focused load (50–500 drugs in the local table):  fetch --top=500
+#   - For every label:  bulk  (downloads each full-release ZIP listed on
+#     the DailyMed "Download All Drug Labels" page, resumably, and
+#     ingests it; `bulk --list` shows the files and sizes first)
+#   - For files already downloaded:  parse --from-zip / --from-dir
 #
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -65,6 +66,7 @@ if str(_ROOT) not in sys.path:
 from database.db_manager import DatabaseManager
 from database.models import Medication
 from database.paths import default_db_path
+from database import downloads
 
 def _ensure_lxml():
     """Import lxml.etree, auto-installing lxml into the active venv if missing.
@@ -133,6 +135,13 @@ DM_SEARCH_BY_NDC = "https://dailymed.nlm.nih.gov/dailymed/services/v2/spls.json"
 DM_SPL_XML = "https://dailymed.nlm.nih.gov/dailymed/services/v2/spls/{setid}.xml"
 DM_RATE_LIMIT_SECONDS = 1.0   # polite default; NLM doesn't publish a hard limit
 
+# Full release: one or more ZIPs per label set, named
+# dm_spl_release_<set>[_partN].zip. The page below lists the current ones;
+# the number of parts changes as DailyMed grows, so they are read from the
+# page at run time instead of being written down here.
+DM_ALL_LABELS_PAGE = "https://dailymed.nlm.nih.gov/dailymed/spl-resources-all-drug-labels.cfm"
+DM_FULL_RELEASE_SETS = ("human_rx", "human_otc", "homeopathic", "animal", "remainder")
+
 # LOINC codes for the SPL sections we care about.
 # Source: DailyMed SPL Implementation Guide.
 LOINC_SECTIONS = {
@@ -176,9 +185,11 @@ def _already_ingested(db: DatabaseManager, setid: str, sha: str) -> bool:
     from sqlalchemy import text
     with db.engine.begin() as conn:
         row = conn.execute(text(
-            "SELECT sha256 FROM dailymed_ingest_log WHERE setid=:s"
+            "SELECT sha256, status FROM dailymed_ingest_log WHERE setid=:s"
         ), {"s": setid}).first()
-    return bool(row and row[0] == sha)
+    # A label that matched no drug is tried again next time: the drug it
+    # describes may only arrive with a later FDA load.
+    return bool(row and row[0] == sha and row[1] == "ok")
 
 
 def _record_ingest(db: DatabaseManager, setid: str, ndc: Optional[str],
@@ -471,12 +482,33 @@ def _iter_xmls_from_dir(path: Path) -> Iterator[tuple[str, bytes]]:
         yield (str(f), f.read_bytes())
 
 
-def _iter_xmls_from_zip(path: Path) -> Iterator[tuple[str, bytes]]:
-    with zipfile.ZipFile(path) as zf:
+def _iter_xmls_from_zip(path) -> Iterator[tuple[str, bytes]]:
+    """Every SPL XML in a ZIP, including ZIPs inside it.
+
+    DailyMed's full-release files hold one small ZIP per label (the XML
+    plus its images), so the XML is one level down.
+    """
+    yield from _iter_xmls_in_zipfile(zipfile.ZipFile(path), str(path))
+
+
+def _iter_xmls_in_zipfile(zf: zipfile.ZipFile, label: str,
+                          depth: int = 0) -> Iterator[tuple[str, bytes]]:
+    with zf:
         for info in zf.infolist():
-            if info.filename.lower().endswith(".xml") and not info.is_dir():
+            if info.is_dir():
+                continue
+            name = info.filename.lower()
+            if name.endswith(".xml"):
                 with zf.open(info) as fh:
-                    yield (info.filename, fh.read())
+                    yield (f"{label}:{info.filename}", fh.read())
+            elif name.endswith(".zip") and depth < 2:
+                try:
+                    inner = zipfile.ZipFile(io.BytesIO(zf.read(info)))
+                except zipfile.BadZipFile:
+                    print(f"  [zip] skipping unreadable {info.filename} in {label}")
+                    continue
+                yield from _iter_xmls_in_zipfile(
+                    inner, f"{label}:{info.filename}", depth + 1)
 
 
 def _iter_xmls_from_ndc_list(ndcs: Iterable[str], cache_dir: Path,
@@ -513,6 +545,131 @@ def _top_n_ndcs(db: DatabaseManager, n: int) -> list[str]:
         return [r[0] for r in q.all() if r[0]]
 
 
+# ── Full release (every label) ────────────────────────────────────────────────
+
+_RELEASE_HREF = re.compile(r'href\s*=\s*["\']([^"\']*dm_spl_release_[a-z0-9_]+\.zip)["\']',
+                           re.IGNORECASE)
+
+
+def release_set(file_name: str) -> str:
+    """'dm_spl_release_human_rx_part2.zip' -> 'human_rx'."""
+    stem = Path(file_name).name.lower()
+    stem = re.sub(r"\.zip$", "", stem)
+    stem = re.sub(r"^dm_spl_release_", "", stem)
+    return re.sub(r"_part\d+$", "", stem)
+
+
+def find_full_release_files(page_html: str, page_url: str = DM_ALL_LABELS_PAGE
+                            ) -> list[str]:
+    """The full-release ZIP links on the DailyMed download page, in page
+    order, without duplicates. Only https links on NLM's own servers are
+    kept; the daily/weekly/monthly update files use other names and are
+    left out (the full release already includes them)."""
+    from urllib.parse import urljoin, urlparse
+    found: list[str] = []
+    for href in _RELEASE_HREF.findall(page_html):
+        url = urljoin(page_url, href.strip())
+        parts = urlparse(url)
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not (host == "nlm.nih.gov"
+                                           or host.endswith(".nlm.nih.gov")):
+            continue
+        if url not in found:
+            found.append(url)
+    return found
+
+
+def _get_page(url: str) -> str:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": downloads.USER_AGENT, "Accept": "text/html"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def full_release_plan(sets: Iterable[str] = DM_FULL_RELEASE_SETS, *,
+                      get_page=None) -> list[str]:
+    """Full-release ZIP URLs for the chosen label sets."""
+    wanted = {s.lower() for s in sets}
+    html = (get_page or _get_page)(DM_ALL_LABELS_PAGE)
+    urls = [u for u in find_full_release_files(html)
+            if release_set(u.rsplit("/", 1)[-1]) in wanted]
+    if not urls:
+        raise downloads.DownloadError(
+            f"no full-release files for {', '.join(sorted(wanted))} found on "
+            f"{DM_ALL_LABELS_PAGE}; the page layout may have changed")
+    return urls
+
+
+def ingest_full_release(db: DatabaseManager, cache_dir: Path, *,
+                        sets: Iterable[str] = DM_FULL_RELEASE_SETS,
+                        refresh: bool = False, delete_zips: bool = False,
+                        get_page=None, fetch=None) -> dict:
+    """Download and ingest every full-release ZIP for `sets`.
+
+    Safe to stop and run again: each ZIP downloads resumably, labels
+    already applied are skipped through dailymed_ingest_log, and a ZIP
+    that was ingested to the end gets a "<name>.done" marker so the next
+    run passes over it without reading it again (even after
+    --delete-zips removed it). --refresh fetches the current release and
+    goes through it again.
+    Returns totals plus a list of failures (empty when all went well).
+    """
+    fetch = fetch or downloads.fetch
+    folder = Path(cache_dir) / "full-release"
+    totals = {"files": 0, "seen": 0, "parsed": 0, "skipped": 0,
+              "updated_rows": 0, "errors": 0, "failures": []}
+    try:
+        urls = full_release_plan(sets, get_page=get_page)
+    except (downloads.DownloadError, urllib.error.URLError, OSError) as exc:
+        totals["failures"].append(f"dailymed: could not read the file list ({exc})")
+        return totals
+    print(f"  [bulk] {len(urls)} full-release file(s) to process")
+    for url in urls:
+        name = url.rsplit("/", 1)[-1]
+        dest = folder / name
+        done = folder / (name + ".done")
+        if done.exists() and not refresh:
+            print(f"  [bulk] {name}: already ingested, skipping")
+            totals["files"] += 1
+            continue
+        try:
+            fetch(url, dest, refresh=refresh, label=name)
+        except (downloads.DownloadError, urllib.error.URLError, OSError) as exc:
+            totals["failures"].append(f"dailymed {name}: download failed ({exc})")
+            continue
+        try:
+            stats = _run_ingest(db, _iter_xmls_from_zip(dest))
+        except zipfile.BadZipFile as exc:
+            dest.unlink(missing_ok=True)
+            totals["failures"].append(
+                f"dailymed {name}: damaged download, removed ({exc}); run again")
+            continue
+        for k in ("seen", "parsed", "skipped", "updated_rows", "errors"):
+            totals[k] += stats[k]
+        if stats["errors"]:
+            totals["failures"].append(
+                f"dailymed {name}: {stats['errors']} label(s) could not be parsed")
+        done.write_text(datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        totals["files"] += 1
+        if delete_zips:
+            dest.unlink(missing_ok=True)
+    return totals
+
+
+def list_full_release(sets: Iterable[str] = DM_FULL_RELEASE_SETS, *,
+                      get_page=None, size_of=None) -> int:
+    """Print each full-release file with its size; returns the total bytes
+    (sizes the server doesn't report count as 0)."""
+    size_of = size_of or downloads.remote_size
+    total = 0
+    for url in full_release_plan(sets, get_page=get_page):
+        n = size_of(url)
+        total += n or 0
+        print(f"  {downloads.human_size(n):>12}  {url}")
+    print(f"  {downloads.human_size(total):>12}  in all")
+    return total
+
+
 # ── Driver ────────────────────────────────────────────────────────────────────
 
 def _run_ingest(db: DatabaseManager, source_iter: Iterable[tuple[str, bytes]],
@@ -539,7 +696,8 @@ def _run_ingest(db: DatabaseManager, source_iter: Iterable[tuple[str, bytes]],
             else:
                 rows = _apply_to_medications(db, parsed)
                 _record_ingest(db, setid, (parsed["ndcs"] or [None])[0],
-                               sha, len(parsed.get("sections") or {}))
+                               sha, len(parsed.get("sections") or {}),
+                               status="ok" if rows else "no-match")
                 n_updated_rows += rows
             n_parsed += 1
         if n_seen % 50 == 0:
@@ -567,8 +725,9 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    p.add_argument("mode", choices=["fetch", "parse", "show"],
+    p.add_argument("mode", choices=["fetch", "parse", "bulk", "show"],
                    help="fetch (use NLM REST API), parse (local files), "
+                        "bulk (download and ingest every label), "
                         "show (report ingest log)")
     src = p.add_argument_group("source selection (one of)")
     src.add_argument("--ndc", action="append", default=[],
@@ -582,6 +741,17 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="(parse) directory of *.xml SPL files")
     src.add_argument("--from-zip", type=Path,
                      help="(parse) ZIP file containing SPL *.xml entries")
+
+    bulk = p.add_argument_group("bulk")
+    bulk.add_argument("--sets", default=",".join(DM_FULL_RELEASE_SETS),
+                      help="(bulk) label sets, comma-separated "
+                           f"(default: all of {','.join(DM_FULL_RELEASE_SETS)})")
+    bulk.add_argument("--list", action="store_true",
+                      help="(bulk) list the files and their sizes, download nothing")
+    bulk.add_argument("--delete-zips", action="store_true",
+                      help="(bulk) delete each ZIP once it has been ingested")
+    bulk.add_argument("--refresh", action="store_true",
+                      help="(bulk) fetch the current release again and re-read it")
 
     p.add_argument("--db-path", default=None,
                    help="SQLite DB path (default: the one the apps use, "
@@ -646,6 +816,21 @@ def main(argv: Optional[list[str]] = None) -> int:
                                             force=args.force)
         _run_ingest(db, source, max_files=args.max_files,
                     dry_run=args.dry_run, force=args.force)
+    elif args.mode == "bulk":
+        sets = [x.strip() for x in args.sets.split(",") if x.strip()]
+        if args.list:
+            try:
+                list_full_release(sets)
+            except (downloads.DownloadError, urllib.error.URLError, OSError) as exc:
+                print(f"  [FAIL] could not read the file list: {exc}")
+                return 1
+            return 0
+        totals = ingest_full_release(db, cache_dir, sets=sets,
+                                     refresh=args.refresh,
+                                     delete_zips=args.delete_zips)
+        for f in totals["failures"]:
+            print(f"  [FAIL] {f}")
+        return 1 if totals["failures"] else 0
     elif args.mode == "parse":
         if args.from_dir:
             source = _iter_xmls_from_dir(args.from_dir)

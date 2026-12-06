@@ -36,7 +36,10 @@ then checks the result:
   6. verify           checks the database is consistent (below)
 
 Every step is idempotent: running the whole thing again adds nothing and
-changes nothing that is already there. The launchers (desktop, portal,
+changes nothing that is already there. --full (FDA NDC Directory, every
+NIH DSLD label and every DailyMed label) is tens of gigabytes; if it is
+stopped or a download breaks, run the same command again and it picks up
+where it left off. The launchers (desktop, portal,
 API, Docker) call :func:`install_all` on start-up, so whichever entry
 point runs first, the database ends up with the same data.
 
@@ -46,11 +49,14 @@ SQLite file. Pass --db or --database-url to pick another.
 
 CLI::
 
+    python -m database.install_seeds --full --show-sizes  # what --full downloads
+    python -m database.install_seeds --full             # every source, in full
     python -m database.install_seeds                    # steps 1-3 + verify
     python -m database.install_seeds --no-demo          # skip the demo layer
     python -m database.install_seeds --fda ndc          # + FDA NDC Directory
     python -m database.install_seeds --fda all --max-rows 5000
     python -m database.install_seeds --dailymed-dir ~/spl-xml
+    python -m database.install_seeds --dailymed-all --dailymed-sets human_rx
     python -m database.install_seeds --verify-only      # just check
 
 Exit status: 0 when every requested step ran and verify found no errors
@@ -132,7 +138,9 @@ def _load_fda(dm: DatabaseManager, sources: list[str], cache_dir: Path,
     failures = []
     for name in wanted:
         try:
-            commands[name](args, dm, cache_dir)
+            stats = commands[name](args, dm, cache_dir)
+            if getattr(stats, "errors", 0):
+                failures.append(f"{name}: {stats.errors} row(s) could not be saved")
         except fda._DownloadError as exc:
             failures.append(f"{name}: download failed ({exc})")
         except Exception as exc:  # keep going; report at the end
@@ -142,12 +150,18 @@ def _load_fda(dm: DatabaseManager, sources: list[str], cache_dir: Path,
 
 def _load_dailymed(dm: DatabaseManager, *, from_dir: Optional[Path],
                    from_zip: Optional[Path], top: Optional[int],
-                   cache_dir: Path) -> list[str]:
-    """Enrich bulk-loaded drugs with DailyMed label text."""
+                   cache_dir: Path, full_sets: Optional[list[str]] = None,
+                   refresh: bool = False, delete_zips: bool = False) -> list[str]:
+    """Enrich bulk-loaded drugs with DailyMed label text. `full_sets`
+    downloads and ingests DailyMed's whole release for those label sets."""
     # Imported only when asked for: the module needs lxml.
     from database import load_dailymed_spl as dmd
 
     failures = []
+    if full_sets:
+        totals = dmd.ingest_full_release(dm, cache_dir, sets=full_sets,
+                                         refresh=refresh, delete_zips=delete_zips)
+        failures += totals["failures"]
     sources = []
     if from_dir:
         sources.append(dmd._iter_xmls_from_dir(from_dir))
@@ -343,6 +357,46 @@ def _open(db_arg: Optional[str], url_arg: Optional[str]) -> DatabaseManager:
     return DatabaseManager(db_path=db_arg or default_db_path(), database_url=url_arg)
 
 
+_DAILYMED_SETS = ("human_rx", "human_otc", "homeopathic", "animal", "remainder")
+_DAILYMED_CACHE = Path(__file__).resolve().parent.parent / "data" / "dailymed-cache"
+
+
+def _show_sizes(fda_sources: list[str], dailymed_sets: list[str]) -> int:
+    """Print what the requested downloads weigh, download nothing."""
+    from database import downloads, load_fda_data as fda
+    total = 0
+    unknown = False
+    print("Downloads:")
+    wanted = {"ndc", "dsld"} if "all" in fda_sources else set(fda_sources)
+    if "ndc" in wanted:
+        n = downloads.remote_size(fda.NDC_URL)
+        total += n or 0
+        unknown |= n is None
+        print(f"  {downloads.human_size(n):>12}  {fda.NDC_URL}")
+    if "dsld" in wanted:
+        try:
+            count = (fda._dsld_get_page(0, 1, retries=1).get("stats") or {}).get("count")
+        except fda._DownloadError as exc:
+            count = None
+            print(f"  {'':>12}  NIH DSLD: could not reach the API ({exc})")
+        if count:
+            print(f"  {'':>12}  NIH DSLD: {count} labels through the API, "
+                  f"about {count // 100 + 1} requests (no single file)")
+    if dailymed_sets:
+        from database import load_dailymed_spl as dmd
+        try:
+            total += dmd.list_full_release(dailymed_sets)
+        except (downloads.DownloadError, OSError) as exc:
+            unknown = True
+            print(f"  DailyMed: could not read the file list ({exc})")
+    if unknown:
+        print(f"  at least {downloads.human_size(total)} of files; some sizes "
+              f"could not be read")
+    else:
+        print(f"  {downloads.human_size(total):>12}  of files in all")
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     from database.load_fda_data import CACHE_DIR_DEFAULT as FDA_CACHE
 
@@ -371,27 +425,59 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--dailymed-zip", type=Path, help="DailyMed SPL bulk zip")
     p.add_argument("--dailymed-top", type=int, metavar="N",
                    help="fetch DailyMed labels for N bulk-loaded drugs (network)")
+    p.add_argument("--dailymed-all", action="store_true",
+                   help="download and ingest every DailyMed label (the full "
+                        "release, tens of GB; resumable)")
+    p.add_argument("--dailymed-sets", default=",".join(_DAILYMED_SETS),
+                   help="label sets for --dailymed-all, comma-separated "
+                        f"(default: {','.join(_DAILYMED_SETS)})")
+    p.add_argument("--dailymed-delete-zips", action="store_true",
+                   help="delete each DailyMed ZIP once ingested, to save disk")
+    p.add_argument("--dailymed-cache-dir", type=Path, default=_DAILYMED_CACHE,
+                   help=f"download cache for DailyMed (default: {_DAILYMED_CACHE})")
+    p.add_argument("--full", action="store_true",
+                   help="every source in full: same as --fda all --dailymed-all")
+    p.add_argument("--show-sizes", action="store_true",
+                   help="print the size of the requested downloads and stop")
     p.add_argument("--verify-only", action="store_true", help="only run the checks")
     p.add_argument("-q", "--quiet", action="store_true", help="less output")
     args = p.parse_args(argv)
+    if args.full:
+        args.fda = ["all"]
+        args.dailymed_all = True
+    dailymed_sets = ([x.strip() for x in args.dailymed_sets.split(",") if x.strip()]
+                     if args.dailymed_all else [])
+    unknown = sorted(set(dailymed_sets) - set(_DAILYMED_SETS))
+    if unknown:
+        p.error(f"unknown DailyMed set(s): {', '.join(unknown)}")
+    if args.show_sizes:
+        return _show_sizes(args.fda, dailymed_sets)
 
     dm = _open(args.db, args.database_url)
     print(f"Database: {dm.safe_target}")
     failures: list[str] = []
 
     if args.verify_only:
-        dm.init_db()
+        # Look, don't touch: init_db() would create missing tables and
+        # make a broken database pass the schema check.
+        url = dm._resolve_database_url()
+        if (url.get_backend_name() == "sqlite" and url.database
+                and url.database != ":memory:" and not os.path.exists(url.database)):
+            print(f"  [FAIL] no database at {url.database}")
+            return 1
+        dm.connect()
     else:
         install_all(dm, demo=not args.no_demo, quiet=args.quiet)
         if args.fda:
             failures += _load_fda(dm, args.fda, args.fda_cache_dir,
                                   args.max_rows, args.refresh)
-        if args.dailymed_dir or args.dailymed_zip or args.dailymed_top:
+        if (args.dailymed_dir or args.dailymed_zip or args.dailymed_top
+                or dailymed_sets):
             failures += _load_dailymed(
                 dm, from_dir=args.dailymed_dir, from_zip=args.dailymed_zip,
-                top=args.dailymed_top,
-                cache_dir=Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-                / "data" / "dailymed-cache")
+                top=args.dailymed_top, cache_dir=args.dailymed_cache_dir,
+                full_sets=dailymed_sets, refresh=args.refresh,
+                delete_zips=args.dailymed_delete_zips)
 
     report = verify(dm)
     print(report.render())

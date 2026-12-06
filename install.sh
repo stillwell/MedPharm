@@ -809,8 +809,9 @@ init_database() {
     info "  - Symptoms and conditions reference catalogue"
     info "  - Prescriptions, invoices, insurance claims, today's appointments"
     info "  - Medical records, vitals, diagnoses, allergies"
-    info "  Optional: load the FDA / NIH catalogue into the same database with"
-    info "    $PYTHON -m database.install_seeds --db \"${DB_PATH}\" --fda ndc"
+    info "  Optional: load every FDA, NIH and DailyMed source into the same database"
+    info "  (tens of GB, resumable; add --show-sizes first to see how much) with"
+    info "    $PYTHON -m database.install_seeds --db \"${DB_PATH}\" --full"
 }
 
 # ── Create Launcher Scripts ───────────────────────────────────────────────────

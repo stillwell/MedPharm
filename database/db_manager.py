@@ -94,6 +94,19 @@ class DatabaseManager:
         return make_url(f"sqlite:///{self.db_path}")
 
     def init_db(self):
+        """Connect, create any missing tables and upgrade older schemas."""
+        self.connect()
+        Base.metadata.create_all(self.engine)
+        self._upgrade_schema_in_place()
+
+    def connect(self):
+        """Open the engine and session factory without touching the schema.
+
+        init_db() calls this first. Read-only callers, such as the
+        installer's --verify-only check, use it alone so that a database
+        with missing tables is reported as broken rather than silently
+        repaired.
+        """
         url = self._resolve_database_url()
         if url.get_backend_name() == "sqlite":
             # check_same_thread=False: both the Qt app and Flask hand a
@@ -116,9 +129,7 @@ class DatabaseManager:
                 url, echo=False,
                 pool_pre_ping=True, pool_recycle=1800,
             )
-        Base.metadata.create_all(self.engine)
         self._session_factory = sessionmaker(bind=self.engine)
-        self._upgrade_schema_in_place()
 
     @property
     def backend(self) -> str:

@@ -54,6 +54,37 @@ python -m database.install_seeds --dailymed-dir ~/spl-xml   # + DailyMed label t
 python -m database.install_seeds --verify-only   # just check an existing database
 ```
 
+### Every public source, in full
+
+```bash
+python -m database.install_seeds --full --show-sizes   # what it will download; downloads nothing
+python -m database.install_seeds --full                # FDA NDC + every NIH DSLD label + every DailyMed label
+```
+
+`--full` is `--fda all --dailymed-all`: the whole FDA NDC Directory, every
+NIH DSLD supplement label (paged through the DSLD API, which has no single
+file), and DailyMed's full release (every label set it publishes: human
+prescription, human OTC, homeopathic, animal and the remainder). The list
+of DailyMed files is read from DailyMed's "Download All Drug Labels" page
+at run time, since the number of parts grows over time. Expect tens of
+gigabytes of downloads and several hours; `--show-sizes` prints the exact
+sizes the servers report.
+
+- **Stopped or broken?** Run the same command again. Downloads resume
+  where they stopped (`*.part` files in the cache), DSLD paging resumes
+  from `data/fda-cache/dsld-progress.json`, and DailyMed files already
+  ingested are passed over (`data/dailymed-cache/full-release/*.done`).
+- **Disk:** `--dailymed-delete-zips` deletes each DailyMed ZIP once it has
+  been read; it still won't be read twice.
+- **Fewer DailyMed sets:** `--dailymed-sets human_rx,human_otc`.
+- **Newer data:** `--refresh` downloads the current files again and
+  re-reads them.
+- A DailyMed label only fills in a drug the FDA catalogue already holds,
+  so the FDA load runs first; a label that matched nothing is tried again
+  on the next run.
+- The command exits 1 and names the source when any download or row
+  fails, including a DSLD load that ends before the API's own label count.
+
 Every step only fills what is missing, so running it again changes nothing.
 The launchers (`run_qt.py`, `run_web.py`, `run_cloud.py`, the Docker
 entrypoint) and `install.sh` all call the same `install_all()`:
