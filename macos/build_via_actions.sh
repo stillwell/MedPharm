@@ -10,7 +10,7 @@
 #
 # Apple's toolchain only runs on macOS, so this script outsources the actual
 # `xcodebuild` to the project's `macos-build.yml` workflow on a GitHub-hosted
-# macos-14 runner. The result is an unsigned MedPharm.app you can copy to a
+# macos-15 runner. The result is an unsigned MedPharm.app you can copy to a
 # Mac and run after clearing the quarantine attribute (`xattr -cr`).
 #
 # Requirements:

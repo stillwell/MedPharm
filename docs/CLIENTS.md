@@ -183,7 +183,7 @@ See [COMPILATION.md § Android](COMPILATION.md#android-kotlin--gradle).
 
 **Path:** [`ios/MedPharm`](../ios/MedPharm)
 
-Pure SwiftUI application targeting **iOS 16+**.
+Pure SwiftUI application targeting **iOS 17+**.
 
 ### Architecture
 

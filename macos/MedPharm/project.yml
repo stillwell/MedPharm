@@ -13,7 +13,7 @@ name: MedPharm
 options:
   bundleIdPrefix: com.enlightec
   deploymentTarget:
-    macOS: "13.0"
+    macOS: "14.0"
   createIntermediateGroups: true
 settings:
   base:

@@ -1,6 +1,6 @@
 # MedPharm — macOS Client
 
-Native SwiftUI patient portal for **macOS 13 Ventura and later**.
+Native SwiftUI patient portal for **macOS 14 Sonoma and later**.
 
 Build instructions: [`docs/COMPILATION.md § macOS`](../docs/COMPILATION.md#macos-swift--xcode).
 Feature inventory: [`docs/CLIENTS.md § macOS`](../docs/CLIENTS.md#macos).
@@ -15,7 +15,7 @@ Feature inventory: [`docs/CLIENTS.md § macOS`](../docs/CLIENTS.md#macos).
 | Async | Swift async/await |
 | Networking | `URLSession` + `Codable` |
 | Secure storage | Keychain Services |
-| Min macOS | 13.0 Ventura |
+| Min macOS | 14.0 Sonoma |
 | Swift | 5.9+ |
 
 The `Models/` and `Services/` layers are **shared verbatim** with the iOS target in [`../ios`](../ios).
@@ -26,7 +26,7 @@ The `Models/` and `Services/` layers are **shared verbatim** with the iOS target
 
 ```
 macos/MedPharm/
-├── MedPharm.xcodeproj
+├── project.yml       # XcodeGen spec → MedPharm.xcodeproj
 └── MedPharm/
     ├── Models/       # Shared with iOS
     ├── Services/     # APIClient, AuthManager, KeychainHelper
@@ -40,13 +40,15 @@ macos/MedPharm/
 
 ### Xcode (GUI, on macOS)
 
-1. Open `MedPharm.xcodeproj`.
-2. Select the **MedPharm (macOS)** scheme.
-3. Run (`⌘R`) or archive (**Product → Archive**).
+1. Generate the project once: `brew install xcodegen && xcodegen generate` (in `macos/MedPharm`). `MedPharm.xcodeproj` is built from [`project.yml`](MedPharm/project.yml) and is not committed.
+2. Open `MedPharm.xcodeproj`.
+3. Select the **MedPharm** scheme.
+4. Run (`⌘R`) or archive (**Product → Archive**).
 
 ### CLI (on macOS)
 
 ```bash
+xcodegen generate
 xcodebuild -project MedPharm.xcodeproj \
   -scheme MedPharm -configuration Release \
   -destination 'platform=macOS' \
@@ -65,7 +67,7 @@ Apple's toolchain only runs on macOS. Two complementary paths cover engineers ou
 
 #### 1a. Remote build via GitHub Actions (produces a runnable `.app`)
 
-`./build_via_actions.sh` triggers the [`macos-build.yml`](../.github/workflows/macos-build.yml) workflow on a GitHub-hosted `macos-14` runner and downloads the resulting `.app` to `macos/build/`.
+`./build_via_actions.sh` triggers the [`macos-build.yml`](../.github/workflows/macos-build.yml) workflow on a GitHub-hosted `macos-15` runner and downloads the resulting `.app` to `macos/build/`.
 
 ```bash
 sudo apt install gh        # or: brew install gh

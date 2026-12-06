@@ -54,7 +54,7 @@ jobs:
     name: Build MedPharm.app (unsigned)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Generate MedPharm.xcodeproj
         run: |
@@ -97,7 +97,7 @@ jobs:
           ditto -c -k --keepParent "${{ steps.app.outputs.path }}" "${{ runner.temp }}/MedPharm-macOS.app.zip"
 
       - name: Upload macOS build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: MedPharm-macOS
           path: ${{ runner.temp }}/MedPharm-macOS.app.zip

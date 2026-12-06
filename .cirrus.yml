@@ -48,6 +48,8 @@ ios_simulator_task:
   build_script: |
     set -euo pipefail
     cd ios/MedPharm
+    brew install xcodegen
+    xcodegen generate
     xcodebuild -version
     xcodebuild \
       -project MedPharm.xcodeproj \
@@ -81,6 +83,8 @@ ios_device_task:
   build_script: |
     set -euo pipefail
     cd ios/MedPharm
+    brew install xcodegen
+    xcodegen generate
     xcodebuild -version
     xcodebuild \
       -project MedPharm.xcodeproj \
@@ -115,6 +119,8 @@ macos_task:
   build_script: |
     set -euo pipefail
     cd macos/MedPharm
+    brew install xcodegen
+    xcodegen generate
     xcodebuild -version
     xcodebuild \
       -project MedPharm.xcodeproj \

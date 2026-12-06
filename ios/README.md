@@ -1,6 +1,6 @@
 # MedPharm — iOS Client
 
-Native SwiftUI patient portal targeting **iOS 16+**.
+Native SwiftUI patient portal targeting **iOS 17+**.
 
 Build instructions: [`docs/COMPILATION.md § iOS`](../docs/COMPILATION.md#ios-swift--xcode).
 Feature inventory: [`docs/CLIENTS.md § iOS`](../docs/CLIENTS.md#ios).
@@ -15,7 +15,7 @@ Feature inventory: [`docs/CLIENTS.md § iOS`](../docs/CLIENTS.md#ios).
 | Async | Swift async/await |
 | Networking | `URLSession` + `Codable` |
 | Secure storage | Keychain Services (`kSecClassGenericPassword`) |
-| Min iOS | 16.0 |
+| Min iOS | 17.0 |
 | Swift | 5.9+ |
 
 ---
@@ -24,7 +24,7 @@ Feature inventory: [`docs/CLIENTS.md § iOS`](../docs/CLIENTS.md#ios).
 
 ```
 ios/MedPharm/
-├── MedPharm.xcodeproj
+├── project.yml           # XcodeGen spec → MedPharm.xcodeproj
 └── MedPharm/
     ├── Models/           # Codable data models
     ├── Services/         # APIClient, AuthManager, KeychainHelper
@@ -40,13 +40,15 @@ The `Models/` and `Services/` sources are shared with the macOS target in [`../m
 
 ### Xcode (GUI, on macOS)
 
-1. Open `MedPharm.xcodeproj`.
-2. Select the **MedPharm** scheme and pick a signing team.
-3. Choose a simulator or device and **Run** (`⌘R`), or **Product → Archive** for distribution.
+1. Generate the project once: `brew install xcodegen && xcodegen generate` (in `ios/MedPharm`). `MedPharm.xcodeproj` is built from [`project.yml`](MedPharm/project.yml) and is not committed.
+2. Open `MedPharm.xcodeproj`.
+3. Select the **MedPharm** scheme and pick a signing team.
+4. Choose a simulator or device and **Run** (`⌘R`), or **Product → Archive** for distribution.
 
 ### CLI (on macOS)
 
 ```bash
+xcodegen generate
 xcodebuild -project MedPharm.xcodeproj \
   -scheme MedPharm -configuration Release -sdk iphoneos \
   -destination 'generic/platform=iOS' \
@@ -64,7 +66,7 @@ Apple's toolchain only runs on macOS, so a true local build on Linux is not poss
 
 #### 1a. Remote build via GitHub Actions (produces installable artifacts)
 
-`./build_via_actions.sh` triggers the [`ios-build.yml`](../.github/workflows/ios-build.yml) workflow on a GitHub-hosted `macos-14` runner, watches it complete, and downloads the build artifacts to `ios/build/`.
+`./build_via_actions.sh` triggers the [`ios-build.yml`](../.github/workflows/ios-build.yml) workflow on a GitHub-hosted `macos-15` runner, watches it complete, and downloads the build artifacts to `ios/build/`.
 
 ```bash
 sudo apt install gh        # or: brew install gh
