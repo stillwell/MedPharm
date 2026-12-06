@@ -1,0 +1,48 @@
+# MedPharm ERP - macOS Client project definition (XcodeGen)
+# Copyright (C) 2026 Enlightec Ltd. (www.enlightec.com)
+# License: GNU General Public License v3.0
+#
+# MedPharm.xcodeproj is generated from this file and is not committed.
+# On a Mac:
+#     brew install xcodegen
+#     cd macos/MedPharm && xcodegen generate
+#     open MedPharm.xcodeproj
+# CI (.github/workflows/macos-build.yml) runs the same two commands.
+
+name: MedPharm
+options:
+  bundleIdPrefix: com.enlightec
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "1.7.6"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+targets:
+  MedPharm:
+    type: application
+    platform: macOS
+    sources:
+      - path: MedPharm
+    settings:
+      base:
+        PRODUCT_NAME: MedPharm
+        PRODUCT_BUNDLE_IDENTIFIER: com.enlightec.medpharm
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: MedPharm
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.medical
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 Enlightec Ltd."
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  MedPharm:
+    build:
+      targets:
+        MedPharm: all
+    run:
+      config: Debug
+    archive:
+      config: Release

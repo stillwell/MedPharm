@@ -52,12 +52,14 @@ defaults:
 jobs:
   build:
     name: Build MedPharm.app (unsigned)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select latest stable Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
+      - name: Generate MedPharm.xcodeproj
+        run: |
+          brew install xcodegen
+          xcodegen generate
 
       - name: Show toolchain
         run: |
