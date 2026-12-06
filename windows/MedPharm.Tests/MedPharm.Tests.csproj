@@ -1,0 +1,31 @@
+<!--
+  MedPharm ERP - unit tests for the Windows client's platform-neutral code.
+  Copyright (C) 2026 Enlightec Ltd. (www.enlightec.com)
+  License: GNU General Public License v3.0
+
+  Runs anywhere .NET 8 does (no WPF needed): dotnet test windows/MedPharm.Tests
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Compile the client's plain C# files directly; the WPF app itself
+         only builds on Windows. -->
+    <Compile Include="..\MedPharm\Services\PasswordChangeForm.cs" Link="Linked\PasswordChangeForm.cs" />
+    <Compile Include="..\MedPharm\Models\ApiModels.cs" Link="Linked\ApiModels.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+</Project>

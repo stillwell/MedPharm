@@ -10,7 +10,7 @@ import SwiftUI
 
 enum NavigationDestination: Hashable, CaseIterable {
     case dashboard, prescriptions, billing, appointments, records,
-         medications, messages, insurance, profile
+         medications, messages, insurance, profile, changePassword
 
     var label: String {
         switch self {
@@ -23,6 +23,7 @@ enum NavigationDestination: Hashable, CaseIterable {
         case .messages: return "Messages"
         case .insurance: return "Insurance Claims"
         case .profile: return "Profile"
+        case .changePassword: return "Change Password"
         }
     }
 
@@ -37,6 +38,7 @@ enum NavigationDestination: Hashable, CaseIterable {
         case .messages: return "bubble.left.and.bubble.right"
         case .insurance: return "shield.checkered"
         case .profile: return "person.crop.circle"
+        case .changePassword: return "key"
         }
     }
 }
@@ -87,6 +89,7 @@ struct MainView: View {
                     case .messages: MessagesView()
                     case .insurance: InsuranceClaimsView()
                     case .profile: ProfileView()
+                    case .changePassword: ChangePasswordView()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

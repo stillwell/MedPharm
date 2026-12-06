@@ -32,6 +32,9 @@ struct MoreView: View {
                     NavigationLink(destination: ProfileView()) {
                         Label("Profile", systemImage: "person.crop.circle")
                     }
+                    NavigationLink(destination: ChangePasswordView()) {
+                        Label("Change Password", systemImage: "key")
+                    }
                     NavigationLink(destination: NotificationsView()) {
                         Label("Notifications", systemImage: "bell")
                     }

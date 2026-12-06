@@ -67,6 +67,11 @@ class TokenManager private constructor(context: Context) {
         get() = prefs.getString(KEY_USER_ROLE, null)
         set(value) = prefs.edit().putString(KEY_USER_ROLE, value).apply()
 
+    /** Set while the clinic's temporary password must still be replaced. */
+    var passwordChangeRequired: Boolean
+        get() = prefs.getBoolean(KEY_PASSWORD_CHANGE_REQUIRED, false)
+        set(value) = prefs.edit().putBoolean(KEY_PASSWORD_CHANGE_REQUIRED, value).apply()
+
     val isLoggedIn: Boolean
         get() = accessToken != null
 
@@ -80,7 +85,8 @@ class TokenManager private constructor(context: Context) {
         accessToken: String, refreshToken: String,
         userId: Int, patientId: Int = -1,
         username: String, name: String,
-        type: String, role: String = ""
+        type: String, role: String = "",
+        passwordChangeRequired: Boolean = false,
     ) {
         prefs.edit()
             .putString(KEY_ACCESS_TOKEN, accessToken)
@@ -91,6 +97,7 @@ class TokenManager private constructor(context: Context) {
             .putString(KEY_USER_NAME, name)
             .putString(KEY_USER_TYPE, type)
             .putString(KEY_USER_ROLE, role)
+            .putBoolean(KEY_PASSWORD_CHANGE_REQUIRED, passwordChangeRequired)
             .apply()
     }
 
@@ -108,6 +115,7 @@ class TokenManager private constructor(context: Context) {
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_USER_TYPE = "user_type"
         private const val KEY_USER_ROLE = "user_role"
+        private const val KEY_PASSWORD_CHANGE_REQUIRED = "password_change_required"
 
         @Volatile
         private var instance: TokenManager? = null

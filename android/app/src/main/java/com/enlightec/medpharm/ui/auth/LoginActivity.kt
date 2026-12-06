@@ -18,6 +18,7 @@ import com.enlightec.medpharm.R
 import com.enlightec.medpharm.data.api.ApiClient
 import com.enlightec.medpharm.data.api.ServerConfig
 import com.enlightec.medpharm.databinding.ActivityLoginBinding
+import com.enlightec.medpharm.ui.account.ChangePasswordActivity
 import com.enlightec.medpharm.ui.dashboard.MainActivity
 import com.enlightec.medpharm.util.QRConfigParser
 import com.enlightec.medpharm.util.Resource
@@ -48,6 +49,10 @@ class LoginActivity : AppCompatActivity() {
 
         setupUI()
         observeViewModel()
+
+        intent.getStringExtra(EXTRA_NOTICE)?.let {
+            Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun setupUI() {
@@ -120,7 +125,8 @@ class LoginActivity : AppCompatActivity() {
                         username = response.user.username,
                         name = response.user.name,
                         type = response.user.type,
-                        role = response.user.role ?: ""
+                        role = response.user.role ?: "",
+                        passwordChangeRequired = response.passwordChangeRequired,
                     )
                     Toast.makeText(this, "Welcome, ${response.user.name}!", Toast.LENGTH_SHORT).show()
                     startMainActivity()
@@ -135,7 +141,13 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun startMainActivity() {
-        startActivity(Intent(this, MainActivity::class.java))
+        // While the clinic's temporary password is in place the server refuses
+        // everything else, so go straight to choosing a new one.
+        if (TokenManager.getInstance(this).passwordChangeRequired) {
+            startActivity(ChangePasswordActivity.intent(this, forced = true))
+        } else {
+            startActivity(Intent(this, MainActivity::class.java))
+        }
         finish()
     }
 
@@ -162,5 +174,10 @@ class LoginActivity : AppCompatActivity() {
                         e.localizedMessage ?: e::class.simpleName ?: "unknown"),
                     Toast.LENGTH_LONG).show()
             }
+    }
+
+    companion object {
+        /** A short note to show on arrival, such as "Password changed". */
+        const val EXTRA_NOTICE = "com.enlightec.medpharm.extra.LOGIN_NOTICE"
     }
 }

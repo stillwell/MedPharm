@@ -72,6 +72,8 @@ HTTP method semantics:
 | `POST` | `/auth/login/staff` | Staff login (username + password) |
 | `POST` | `/auth/refresh` | Exchange a refresh token for a new access token |
 | `POST` | `/auth/register` | Patient registration (4-factor verification) |
+| `POST` | `/auth/password` | Change the signed-in account's password (`current_password`, `new_password`); revokes every token for the account |
+| `GET` | `/auth/password/rules` | What a new password needs (`rules`, `min_length`), for the apps' hint text |
 
 ### Patient (`role = patient`)
 

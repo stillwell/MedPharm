@@ -114,6 +114,16 @@ struct LoginView: View {
                                     .textFieldStyle(MPTextFieldStyle())
                             }
 
+                            if let notice = authManager.notice {
+                                Text(notice)
+                                    .foregroundColor(MPColor.success)
+                                    .font(.caption)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(MPColor.success.opacity(0.12)))
+                            }
+
                             if let error = authManager.errorMessage {
                                 Text(error)
                                     .foregroundColor(MPColor.danger)

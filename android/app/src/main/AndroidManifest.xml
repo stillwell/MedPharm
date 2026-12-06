@@ -47,6 +47,13 @@
             android:exported="false"
             android:windowSoftInputMode="adjustPan" />
 
+        <!-- Change password (also shown straight after sign-in while the
+             clinic's temporary password is still in place) -->
+        <activity
+            android:name=".ui.account.ChangePasswordActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Secure Messaging -->
         <activity
             android:name=".ui.messages.MessageThreadActivity"

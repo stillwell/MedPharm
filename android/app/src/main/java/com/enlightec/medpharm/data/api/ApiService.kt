@@ -10,6 +10,7 @@ package com.enlightec.medpharm.data.api
 
 import com.enlightec.medpharm.data.model.AppointmentsResponse
 import com.enlightec.medpharm.data.model.BillingData
+import com.enlightec.medpharm.data.model.ChangePasswordRequest
 import com.enlightec.medpharm.data.model.DashboardData
 import com.enlightec.medpharm.data.model.InsuranceClaimsResponse
 import com.enlightec.medpharm.data.model.LoginResponse
@@ -19,6 +20,7 @@ import com.enlightec.medpharm.data.model.MessageThreadDetailResponse
 import com.enlightec.medpharm.data.model.MessageThreadsResponse
 import com.enlightec.medpharm.data.model.NewThreadRequest
 import com.enlightec.medpharm.data.model.NewThreadResponse
+import com.enlightec.medpharm.data.model.PasswordRulesResponse
 import com.enlightec.medpharm.data.model.PatientProfile
 import com.enlightec.medpharm.data.model.ProvidersResponse
 import com.enlightec.medpharm.data.model.ReplyRequest
@@ -44,6 +46,14 @@ interface ApiService {
 
     @POST("api/v1/auth/register")
     suspend fun register(@Body body: RegisterRequest): Response<MessageResponse>
+
+    // Signed-in account's own password (patients and staff alike). On success
+    // every token for the account stops working, this one included.
+    @POST("api/v1/auth/password")
+    suspend fun changePassword(@Body body: ChangePasswordRequest): Response<MessageResponse>
+
+    @GET("api/v1/auth/password/rules")
+    suspend fun getPasswordRules(): Response<PasswordRulesResponse>
 
     @GET("api/v1/patient/dashboard")
     suspend fun getDashboard(): Response<DashboardData>

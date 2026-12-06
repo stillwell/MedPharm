@@ -72,6 +72,10 @@
                     <StackPanel DockPanel.Dock="Bottom" Margin="14,0,14,18">
                         <Border Height="1" Background="{StaticResource MPBorder}"
                                 Margin="0,0,0,12" Opacity="0.6" />
+                        <Button x:Name="ChangePasswordBtn" Content="Change Password"
+                                Style="{StaticResource MPGhostButton}"
+                                Margin="0,0,0,8"
+                                Click="ChangePasswordBtn_Click" />
                         <Button x:Name="LogoutBtn" Content="Log Out"
                                 Background="Transparent"
                                 Foreground="{StaticResource MPDanger}"

@@ -101,6 +101,7 @@ The 1.7.6 product line carries a series of operator- and engineer-facing improve
 - **MVVM Architecture** — ViewModel + LiveData + Repository pattern with Retrofit/OkHttp networking
 - **Patient Portal** — Dashboard, prescriptions with refill requests, billing with payments, appointments, medical records
 - **Insurance Claims** — File claims against invoices using on-file insurance records
+- **Change Password** — From the overflow menu, and straight after sign-in when the clinic has set a temporary password
 - **Medication Browser** — Searchable medication reference database
 - **Security** — EncryptedSharedPreferences for token storage, OkHttp auth interceptor for automatic token injection
 - **Material Design** — Material 3 components, dark theme, swipe-to-refresh, bottom navigation
@@ -110,11 +111,12 @@ The 1.7.6 product line carries a series of operator- and engineer-facing improve
 - **Patient Portal** — Dashboard with KPI cards, prescriptions with refill, billing with payment sheet, appointments, records
 - **Insurance Claims** — File claims with insurance picker and submit via REST API
 - **Keychain Storage** — Secure token persistence via iOS Keychain Services
-- **Tab Navigation** — Dashboard, Prescriptions, Billing, Appointments, and More (records, medications, symptoms, profile)
+- **Tab Navigation** — Dashboard, Prescriptions, Billing, Appointments, and More (records, medications, symptoms, profile, change password)
+- **Change Password** — Under More › Account, and straight after sign-in when the clinic has set a temporary password
 
 ### macOS Application (SwiftUI)
 - **NavigationSplitView** — Native macOS sidebar navigation with master-detail layout
-- **Full Feature Parity** — Dashboard, prescriptions, billing, appointments, records, medications, insurance claims, profile
+- **Full Feature Parity** — Dashboard, prescriptions, billing, appointments, records, medications, insurance claims, profile, change password (also shown straight after sign-in when the clinic has set a temporary password)
 - **SwiftUI Table** — Native macOS table components for prescriptions and medications
 - **Shared Codebase** — Shares Models and APIClient with the iOS application
 
@@ -122,6 +124,7 @@ The 1.7.6 product line carries a series of operator- and engineer-facing improve
 - **MVVM with CommunityToolkit** — Clean architecture with HttpClient, Newtonsoft.Json, DPAPI token encryption
 - **Sidebar Navigation** — Dashboard, prescriptions, billing, appointments, insurance claims
 - **Payment & Claims** — Pay invoices and file insurance claims with provider selection
+- **Change Password** — Sidebar button, and straight after sign-in when the clinic has set a temporary password
 - **DPAPI Security** — Windows Data Protection API for encrypted token storage
 
 ### Flask Web Portal (Patients)
@@ -1344,7 +1347,7 @@ The REST API provides JWT-authenticated endpoints for all client platforms:
 - **Insurance Claims:** `POST /api/v1/patient/insurance/claims` to submit, `GET` to list, staff can process via `/staff/insurance/claims/<id>/process`
 - **Reference Data:** `/api/v1/reference/symptoms`, `/reference/conditions`, `/medications/search`
 - **Staff Endpoints:** `/api/v1/staff/dashboard`, `/patients`, `/appointments`, `/prescriptions`, `/analytics/*`
-- **Own account:** `POST /api/v1/auth/password` (change password; required first when `password_change_required` is true in the login reply), and for staff `GET/DELETE /api/v1/auth/mfa`, `POST /auth/mfa/setup`, `POST /auth/mfa/confirm`, `POST /auth/mfa/recovery-codes`. With two-step verification on, staff and patient logins also need `totp_code` (or `recovery_code`)
+- **Own account:** `POST /api/v1/auth/password` (change password; required first when `password_change_required` is true in the login reply), `GET /api/v1/auth/password/rules` (the password rules as text, for the apps' hint), and for staff `GET/DELETE /api/v1/auth/mfa`, `POST /auth/mfa/setup`, `POST /auth/mfa/confirm`, `POST /auth/mfa/recovery-codes`. With two-step verification on, staff and patient logins also need `totp_code` (or `recovery_code`)
 - **Account manager (admin role):** `GET/POST /api/v1/admin/users`, `GET/PATCH/DELETE /admin/users/<id>`, `POST /admin/users/<id>/password`, `DELETE /admin/users/<id>/mfa`, `GET /admin/portal-accounts`, `PATCH/DELETE /admin/portal-accounts/<id>`, `POST /admin/portal-accounts/<id>/password`. Deleting an account that has history returns `409` with the references; deactivate it instead
 
 All endpoints require a `Bearer <token>` Authorization header except `/health`, `/auth/*`.

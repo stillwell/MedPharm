@@ -19,6 +19,7 @@ import androidx.navigation.ui.setupActionBarWithNavController
 import androidx.navigation.ui.setupWithNavController
 import com.enlightec.medpharm.R
 import com.enlightec.medpharm.databinding.ActivityMainBinding
+import com.enlightec.medpharm.ui.account.ChangePasswordActivity
 import com.enlightec.medpharm.ui.auth.LoginActivity
 import com.enlightec.medpharm.util.TokenManager
 
@@ -73,6 +74,10 @@ class MainActivity : AppCompatActivity() {
                 val navHostFragment = supportFragmentManager
                     .findFragmentById(R.id.nav_host_fragment) as NavHostFragment
                 navHostFragment.navController.navigate(R.id.nav_medications)
+                true
+            }
+            R.id.action_change_password -> {
+                startActivity(ChangePasswordActivity.intent(this))
                 true
             }
             R.id.action_logout -> {

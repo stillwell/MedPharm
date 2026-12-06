@@ -39,11 +39,24 @@ public partial class MainWindow : Window
         };
     }
 
-    private void LogoutBtn_Click(object sender, RoutedEventArgs e)
+    private void ChangePasswordBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ChangePasswordDialog { Owner = this };
+        if (dialog.ShowDialog() == true)
+        {
+            // The server has revoked every token for the account.
+            SignOut(ChangePasswordDialog.ChangedNotice);
+        }
+    }
+
+    private void LogoutBtn_Click(object sender, RoutedEventArgs e) => SignOut();
+
+    private void SignOut(string? notice = null)
     {
         App.Tokens.Clear();
         App.Api.ClearToken();
         var login = new LoginWindow();
+        if (notice != null) login.ShowNotice(notice);
         login.Show();
         Close();
     }
