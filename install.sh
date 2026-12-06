@@ -794,27 +794,23 @@ init_database() {
         fi
     fi
 
+    # One install path for every seed (database/install_seeds.py): base seed,
+    # reference data and demo layer go into this one database, then a verify
+    # step checks the result. The launchers run the same path on start-up.
     info "Creating database schema and seeding data..."
-    "$PYTHON" -c "
-import sys
-sys.path.insert(0, '${SCRIPT_DIR}')
-from database.db_manager import DatabaseManager
-from database.seed_data import seed_database
-
-dm = DatabaseManager('${DB_PATH}')
-dm.init_db()
-seed_database(dm)
-print('Database schema created and seed data loaded.')
-" 2>&1 || fail "Database initialization failed"
+    (cd "$SCRIPT_DIR" && PYTHONPATH="$SCRIPT_DIR" \
+        "$PYTHON" -m database.install_seeds --db "$DB_PATH") 2>&1 \
+        || fail "Database initialization failed"
 
     log "Database initialized at ${DB_PATH}"
     info "  - 15 sample patients"
-    info "  - 55 real medications with FDA data"
-    info "  - 24 drug-drug interactions"
+    info "  - 75 medications (55 base + 20 reference) and 24 drug-drug interactions"
     info "  - 5 staff users (doctors, psychiatrist, pharmacist, admin)"
-    info "  - 12 active prescriptions"
-    info "  - 8 invoices with payment history"
+    info "  - Symptoms and conditions reference catalogue"
+    info "  - Prescriptions, invoices, insurance claims, today's appointments"
     info "  - Medical records, vitals, diagnoses, allergies"
+    info "  Optional: load the FDA / NIH catalogue into the same database with"
+    info "    $PYTHON -m database.install_seeds --db \"${DB_PATH}\" --fda ndc"
 }
 
 # ── Create Launcher Scripts ───────────────────────────────────────────────────

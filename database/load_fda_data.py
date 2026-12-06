@@ -73,6 +73,7 @@ from database.db_manager import DatabaseManager
 from database.models import (
     Medication, DrugSchedule, DrugForm, DrugRoute,
 )
+from database.paths import default_db_path
 
 
 # Source URLs. The FDA reorganises its hosting periodically; if any of these
@@ -510,7 +511,13 @@ class _UpsertStats:
 
 def _upsert_batch(session, batch: list[dict], stats: _UpsertStats) -> None:
     """Upsert by ndc_code. Refuses to overwrite rows whose data_source is
-    not the FDA/DSLD set (so the original hand-curated seed is preserved)."""
+    not the FDA/DSLD set (so the original hand-curated seed is preserved).
+
+    Each row runs in its own savepoint, so one bad row is skipped on its
+    own. A plain session.rollback() here used to throw away every row
+    already added in the batch (while still counting them as inserted),
+    and on PostgreSQL it left the transaction unusable for the rest.
+    """
     fda_sources = {"fda_ndc", "orange_book", "dsld"}
     for kwargs in batch:
         ndc = kwargs.get("ndc_code")
@@ -518,22 +525,24 @@ def _upsert_batch(session, batch: list[dict], stats: _UpsertStats) -> None:
             stats.skipped += 1
             continue
         try:
-            existing = session.query(Medication).filter(
-                Medication.ndc_code == ndc).one_or_none()
-            if existing is None:
-                session.add(Medication(**kwargs))
-                stats.inserted += 1
-                continue
-            if (existing.data_source or "seed") not in fda_sources:
-                # Hand-curated row — leave it alone.
-                stats.skipped += 1
-                continue
-            for k, v in kwargs.items():
-                setattr(existing, k, v)
-            stats.updated += 1
+            with session.begin_nested():
+                existing = session.query(Medication).filter(
+                    Medication.ndc_code == ndc).one_or_none()
+                if existing is None:
+                    session.add(Medication(**kwargs))
+                    session.flush()
+                    stats.inserted += 1
+                    continue
+                if (existing.data_source or "seed") not in fda_sources:
+                    # Hand-curated row — leave it alone.
+                    stats.skipped += 1
+                    continue
+                for k, v in kwargs.items():
+                    setattr(existing, k, v)
+                session.flush()
+                stats.updated += 1
         except Exception as exc:
             stats.errors += 1
-            session.rollback()
             print(f"  [error] ndc={ndc}: {exc}")
 
 
@@ -647,8 +656,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                                             "prune-stale"],
                         help="Which source to load (or 'all' for every source)")
     parser.add_argument("--db-path", default=None,
-                        help="SQLite DB path (default: $MEDPHARM_DB_PATH or "
-                             "medpharm_erp.db in the repo root)")
+                        help="SQLite DB path (default: the one the apps use, "
+                             "see database/paths.py)")
     parser.add_argument("--database-url", default=None,
                         help="Full SQLAlchemy URL (e.g. postgresql+psycopg://...); "
                              "overrides --db-path / MEDPHARM_DB_PATH. "
@@ -663,9 +672,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                         help="Parse and report; do not write to the DB")
     args = parser.parse_args(argv)
 
-    db_path = (args.db_path
-               or os.environ.get("MEDPHARM_DB_PATH")
-               or str(_ROOT / "medpharm_erp.db"))
+    # Same database the desktop app, portal and API open (database/paths.py).
+    # This used to fall back to <repo>/medpharm_erp.db, which on a fresh
+    # install is a second, empty file; worse, once it exists the launchers
+    # switch to it and the installed data seems to vanish.
+    db_path = args.db_path or default_db_path()
     database_url = args.database_url or os.environ.get("MEDPHARM_DATABASE_URL")
     cache_dir = Path(args.cache_dir)
 

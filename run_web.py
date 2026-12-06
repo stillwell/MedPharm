@@ -39,8 +39,7 @@ os.environ.setdefault("MEDPHARM_REQUIRE_TLS", "false")
 
 from database.db_manager import DatabaseManager
 from database.paths import default_db_path
-from database.seed_data import seed_database
-from database.seed_demo import seed_demo_data
+from database.install_seeds import install_all
 from web.app import create_app
 
 
@@ -50,10 +49,9 @@ DATABASE_URL = os.environ.get("MEDPHARM_DATABASE_URL")
 # Database setup (module-level so gunicorn can import run_web:app)
 db_manager = DatabaseManager(db_path=DB_PATH, database_url=DATABASE_URL)
 db_manager.init_db()
-seed_database(db_manager)
-# Complete the demo (symptoms/conditions, provider NPIs, today's appointments,
-# insurance claims). Idempotent; no-ops on an empty/patient-free database.
-seed_demo_data(db_manager)
+# Base seed, reference data and demo: the same install path every launcher
+# uses (database/install_seeds.py). Idempotent; only fills what is missing.
+install_all(db_manager)
 
 # Create the Flask app (usable by gunicorn as run_web:app)
 app = create_app(db_manager)

@@ -64,6 +64,7 @@ if str(_ROOT) not in sys.path:
 
 from database.db_manager import DatabaseManager
 from database.models import Medication
+from database.paths import default_db_path
 
 def _ensure_lxml():
     """Import lxml.etree, auto-installing lxml into the active venv if missing.
@@ -402,6 +403,10 @@ def parse_spl_xml(xml_bytes: bytes) -> dict:
     }
 
 
+# Rows a label may overwrite: the bulk-loaded catalogue, never the
+# hand-curated seed (data_source 'seed').
+_ENRICHABLE_SOURCES = ("fda_ndc", "orange_book", "dsld")
+
 # ── Apply parsed sections to the medications table ────────────────────────────
 
 def _apply_to_medications(db: DatabaseManager, parsed: dict) -> int:
@@ -432,8 +437,11 @@ def _apply_to_medications(db: DatabaseManager, parsed: dict) -> int:
         # FDA NDC loader stores 11-digit '-2' suffix and SPL NDCs are usually
         # 9-digit. We canonicalise both sides in _normalize_ndc, so a direct
         # in_(...) match works for the common case.
+        # Only bulk-loaded rows are enriched. Hand-curated seed rows keep
+        # their own text, the same rule load_fda_data.py follows.
+        loaded = Medication.data_source.in_(_ENRICHABLE_SOURCES)
         rows = session.query(Medication).filter(
-            Medication.ndc_code.in_(canonical)
+            Medication.ndc_code.in_(canonical), loaded
         ).all()
         if not rows:
             # Try prefix match on the labeler-product portion (first 10 chars).
@@ -441,7 +449,7 @@ def _apply_to_medications(db: DatabaseManager, parsed: dict) -> int:
             for pfx in prefixes:
                 like = pfx + "%"
                 rows.extend(session.query(Medication).filter(
-                    Medication.ndc_code.like(like)
+                    Medication.ndc_code.like(like), loaded
                 ).all())
         for m in rows:
             if indications:
@@ -576,8 +584,8 @@ def _build_parser() -> argparse.ArgumentParser:
                      help="(parse) ZIP file containing SPL *.xml entries")
 
     p.add_argument("--db-path", default=None,
-                   help="SQLite DB path (default: $MEDPHARM_DB_PATH or "
-                        "medpharm_erp.db)")
+                   help="SQLite DB path (default: the one the apps use, "
+                        "see database/paths.py)")
     p.add_argument("--database-url", default=None,
                    help="Full SQLAlchemy URL (e.g. postgresql+psycopg://...); "
                         "overrides --db-path / MEDPHARM_DB_PATH. "
@@ -595,8 +603,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
-    db_path = (args.db_path or os.environ.get("MEDPHARM_DB_PATH")
-               or str(_ROOT / "medpharm_erp.db"))
+    # Same database the apps open; see load_fda_data.main for why.
+    db_path = args.db_path or default_db_path()
     database_url = args.database_url or os.environ.get("MEDPHARM_DATABASE_URL")
     cache_dir = Path(args.cache_dir)
     db = DatabaseManager(db_path=db_path, database_url=database_url)

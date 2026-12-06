@@ -416,28 +416,30 @@ def _resolve_targets(db_arg: str | None, all_dbs: bool) -> list[DatabaseManager]
     """Pick which database(s) to operate on.
 
     Precedence: MEDPHARM_DATABASE_URL (shared backend) > explicit --db >
-    the SQLite files the launchers use (medpharm_erp.db, and data/medpharm.db
-    when --all-dbs). Each returned manager is already ``init_db()``-ed.
+    the database the launchers open (database/paths.py, which honours
+    MEDPHARM_DB_PATH). With --all-dbs, both SQLite files the launchers have
+    used (medpharm_erp.db and data/medpharm.db), whichever exist. Each
+    returned manager is already ``init_db()``-ed.
+
+    This never creates <repo>/medpharm_erp.db on its own: once that file
+    exists the launchers switch to it, so making it here used to move the
+    apps onto an empty database.
     """
+    from database.paths import default_db_path, DEFAULT_DB_PATH, LEGACY_DB_PATH
+
     url = os.environ.get("MEDPHARM_DATABASE_URL")
     if url:
         dm = DatabaseManager(database_url=url)
         dm.init_db()
         return [dm]
 
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if db_arg:
         paths = [db_arg]
+    elif all_dbs:
+        present = [p for p in (LEGACY_DB_PATH, DEFAULT_DB_PATH) if os.path.exists(p)]
+        paths = present or [default_db_path()]
     else:
-        candidates = [
-            os.path.join(root, "medpharm_erp.db"),
-            os.path.join(root, "data", "medpharm.db"),
-        ]
-        present = [p for p in candidates if os.path.exists(p)]
-        if all_dbs:
-            paths = present or [candidates[0]]
-        else:
-            paths = [present[0]] if present else [candidates[0]]
+        paths = [default_db_path()]
 
     managers = []
     for p in paths:
@@ -454,9 +456,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--delete", action="store_true",
                         help="remove the example PHI layer instead of seeding it")
     parser.add_argument("--db", metavar="PATH",
-                        help="operate on this SQLite file (default: the launcher DB)")
+                        help="operate on this SQLite file (default: the one the apps "
+                             "use, see database/paths.py)")
     parser.add_argument("--all-dbs", action="store_true",
-                        help="operate on both medpharm_erp.db and data/medpharm.db")
+                        help="operate on every SQLite file the apps have used "
+                             "(medpharm_erp.db and data/medpharm.db, whichever exist)")
     parser.add_argument("--dry-run", action="store_true",
                         help="with --delete, report what would be removed and stop")
     parser.add_argument("-y", "--yes", action="store_true",

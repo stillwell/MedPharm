@@ -111,16 +111,14 @@ python3 -c "
 import os, sys
 sys.path.insert(0, '/opt/medpharm')
 from database.db_manager import DatabaseManager
-from database.seed_data import seed_database
-from database.seed_expanded import seed_expanded_data
+from database.install_seeds import install_all
 
 db_path = os.environ.get('MEDPHARM_DB_PATH', '/data/medpharm_erp.db')
 database_url = os.environ.get('MEDPHARM_DATABASE_URL')
 db_manager = DatabaseManager(db_path=db_path, database_url=database_url)
 db_manager.init_db()
 print(f'  Initializing database: {db_manager.safe_target}')
-seed_database(db_manager)
-seed_expanded_data(db_manager)
+install_all(db_manager)
 print('  Database ready.')
 print()
 "

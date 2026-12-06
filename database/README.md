@@ -12,6 +12,9 @@ Single source of truth for MedPharm's persistent state. Every server component (
 | `db_manager.py` | `DatabaseManager` — CRUD, business logic, interaction checks, claims workflow |
 | `seed_data.py` | Base seed: 55 medications, 24 interactions, 5 staff, 5 patients, sample Rx/invoices |
 | `seed_expanded.py` | Expansion pack: 30+ symptoms, 25+ conditions, 20+ additional medications |
+| `seed_demo.py` | Demo layer: provider NPIs, today's appointment board, insurance claims |
+| `load_fda_data.py` / `load_dailymed_spl.py` | Optional bulk catalogue: FDA NDC Directory, NIH DSLD, DailyMed label text |
+| `install_seeds.py` | One install path for all of the above, plus a verify step |
 
 ---
 
@@ -38,16 +41,48 @@ Single source of truth for MedPharm's persistent state. Every server component (
 
 ## Initialise a fresh database
 
+One command installs every data set into the database the apps use
+(`MEDPHARM_DATABASE_URL`, else `MEDPHARM_DB_PATH`, else the default SQLite
+file from `paths.py`) and then verifies it:
+
+```bash
+python -m database.install_seeds                 # base + reference + demo, then verify
+python -m database.install_seeds --no-demo       # without the demo layer
+python -m database.install_seeds --fda ndc       # + FDA NDC Directory (download)
+python -m database.install_seeds --fda all --max-rows 5000
+python -m database.install_seeds --dailymed-dir ~/spl-xml   # + DailyMed label text
+python -m database.install_seeds --verify-only   # just check an existing database
+```
+
+Every step only fills what is missing, so running it again changes nothing.
+The launchers (`run_qt.py`, `run_web.py`, `run_cloud.py`, the Docker
+entrypoint) and `install.sh` all call the same `install_all()`:
+
 ```python
 from database.db_manager import DatabaseManager
-from database.seed_data import seed_database
-from database.seed_expanded import seed_expanded_data
+from database.install_seeds import install_all, verify
 
-db = DatabaseManager('medpharm_erp.db')
-db.init_db()                 # CREATE TABLE IF NOT EXISTS
-seed_database(db)            # Base data
-seed_expanded_data(db)       # Expansion pack
+db = DatabaseManager('data/medpharm.db')
+install_all(db)              # init_db + base seed + reference data + demo layer
+print(verify(db).render())
 ```
+
+Order and rules that keep the data sets from clashing:
+
+| Step | Module | Fills | Never touches |
+|------|--------|-------|---------------|
+| 1 | `seed_data.py` | staff, patients, 55 drugs, interaction rules, billing | anything, once staff accounts exist |
+| 2 | `seed_expanded.py` | symptoms, conditions, 20 extra drugs | drugs the base seed already lists (same brand + strength) |
+| 3 | `seed_demo.py` | NPIs, today's appointments, claims | rows it already made |
+| 4 | `load_fda_data.py` | FDA NDC / NIH DSLD rows, keyed on 5-4-2 NDC | hand-curated (`data_source = 'seed'`) rows |
+| 5 | `load_dailymed_spl.py` | label text on bulk-loaded rows | hand-curated rows |
+
+The verify step fails on missing tables, no admin account, an empty
+catalogue, unnamed drugs, self- or dangling interaction rules, an empty
+symptoms/conditions catalogue, or prescriptions/claims/appointments that
+point at missing rows. It warns about a curated drug listed twice, FDA
+rows whose NDC isn't in 5-4-2 form, and both `medpharm_erp.db` and
+`data/medpharm.db` existing side by side.
 
 ---
 
