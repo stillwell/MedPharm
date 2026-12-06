@@ -80,6 +80,38 @@ PROVIDER_NPIS = {
     "dr.chen": "1234567893",
     "dr.brooks": "1472583693",
 }
+# The example prescribers' e-mail addresses (database/seed_data.py). An NPI is
+# only backfilled on the example account, never on a real clinician who
+# happens to have the same user name.
+PROVIDER_EMAILS = {
+    "dr.carter": "james.carter@medpharm.com",
+    "dr.chen": "lisa.chen@medpharm.com",
+    "dr.brooks": "michael.brooks@medpharm.com",
+}
+
+# The base seed's 15 example patients (database/seed_data.py), by first name,
+# last name, date of birth and e-mail. The demo layer adds appointments,
+# insurance claims and re-dated payments ONLY for these patients. A clinic
+# that removed the example data and now has real patients (or never had the
+# examples) must never get invented claims on real invoices, real payments
+# moved to other dates, or demo appointments booked for a real Mr. Smith.
+DEMO_PATIENTS = frozenset({
+    ("john", "smith", date(1985, 3, 15), "jsmith@email.com"),
+    ("maria", "johnson", date(1990, 7, 22), "mjohnson@email.com"),
+    ("emily", "williams", date(1978, 11, 8), "ewilliams@email.com"),
+    ("robert", "brown", date(1965, 1, 30), "rbrown@email.com"),
+    ("sarah", "davis", date(1995, 5, 12), "sdavis@email.com"),
+    ("james", "wilson", date(1972, 9, 3), "jwilson@email.com"),
+    ("linda", "martinez", date(1988, 12, 19), "lmartinez@email.com"),
+    ("michael", "anderson", date(1955, 6, 25), "manderson@email.com"),
+    ("jennifer", "thomas", date(1992, 2, 14), "jthomas@email.com"),
+    ("david", "garcia", date(1980, 8, 7), "dgarcia@email.com"),
+    ("jessica", "moore", date(1998, 4, 28), "jmoore@email.com"),
+    ("william", "taylor", date(1970, 10, 16), "wtaylor@email.com"),
+    ("amanda", "jackson", date(1983, 7, 1), "ajackson@email.com"),
+    ("christopher", "white", date(1960, 3, 9), "cwhite@email.com"),
+    ("stephanie", "harris", date(1993, 11, 23), "sharris@email.com"),
+})
 
 # Per-invoice claim plan. Keyed by the trailing digits of the invoice number so
 # it survives id renumbering. The denied Adderall XR claim (INV-…05) is *why*
@@ -132,12 +164,27 @@ def _users_by_username(session) -> dict[str, User]:
     return {u.username: u for u in session.query(User).all()}
 
 
+def _demo_patient_ids(session) -> set[int]:
+    """Ids of the base seed's example patients still in the database."""
+    ids: set[int] = set()
+    for pid, first, last, dob, email in session.query(
+            Patient.id, Patient.first_name, Patient.last_name,
+            Patient.dob, Patient.email):
+        key = ((first or "").strip().lower(), (last or "").strip().lower(),
+               dob, (email or "").strip().lower())
+        if key in DEMO_PATIENTS:
+            ids.add(pid)
+    return ids
+
+
 def _patients_by_lastname(session) -> dict[str, Patient]:
-    """Last name → first matching patient. The base roster has unique last
-    names, so this is unambiguous for the demo board."""
+    """Last name → example patient. The base roster has unique last names,
+    so this is unambiguous for the demo board. Real patients are left out."""
+    demo_ids = _demo_patient_ids(session)
     out: dict[str, Patient] = {}
     for p in session.query(Patient).order_by(Patient.id).all():
-        out.setdefault(p.last_name, p)
+        if p.id in demo_ids:
+            out.setdefault(p.last_name, p)
     return out
 
 
@@ -164,7 +211,8 @@ def _ensure_provider_npis(dm: DatabaseManager, log: _Log) -> int:
     with dm.get_session() as s:
         for username, npi in PROVIDER_NPIS.items():
             u = s.query(User).filter_by(username=username).first()
-            if u and not u.npi:
+            if (u and not u.npi
+                    and (u.email or "").strip().lower() == PROVIDER_EMAILS[username]):
                 u.npi = npi
                 changed += 1
     log(f"provider NPIs backfilled: {changed}")
@@ -214,7 +262,13 @@ def _ensure_insurance_claims(dm: DatabaseManager, log: _Log) -> int:
         claimed_invoice_ids = {
             row[0] for row in s.query(InsuranceClaim.invoice_id).all()
         }
-        invoices = s.query(Invoice).order_by(Invoice.invoice_number).all()
+        demo_ids = _demo_patient_ids(s)
+        if not demo_ids:
+            log("no example patients; no claims invented")
+            return 0
+        invoices = (s.query(Invoice)
+                    .filter(Invoice.patient_id.in_(demo_ids))
+                    .order_by(Invoice.invoice_number).all())
         fallback_i = 0
         for inv in invoices:
             if inv.id in claimed_invoice_ids:
@@ -263,14 +317,19 @@ def _ensure_recent_payments(dm: DatabaseManager, log: _Log) -> int:
     now = datetime.now()
     month_start = datetime.combine(now.date().replace(day=1), time.min)
     with dm.get_session() as s:
-        if s.query(Payment).filter(
-                Payment.status == PaymentStatus.COMPLETED,
-                Payment.payment_date >= month_start).count():
+        # Only the example patients' payments are ever re-dated: moving the
+        # date of a real payment would falsify the clinic's books.
+        demo_ids = _demo_patient_ids(s)
+        if not demo_ids:
+            log("no example patients; no payments re-dated")
+            return 0
+        demo_pays = (s.query(Payment).join(Invoice, Invoice.id == Payment.invoice_id)
+                     .filter(Invoice.patient_id.in_(demo_ids),
+                             Payment.status == PaymentStatus.COMPLETED))
+        if demo_pays.filter(Payment.payment_date >= month_start).count():
             log("recent payments already present (current month)")
             return 0
-        pays = (s.query(Payment)
-                .filter(Payment.status == PaymentStatus.COMPLETED)
-                .order_by(Payment.amount.desc()).all())
+        pays = demo_pays.order_by(Payment.amount.desc()).all()
         if not pays:
             log("no payments to re-date")
             return 0
@@ -327,9 +386,17 @@ def seed_demo_data(dm: DatabaseManager, *, quiet: bool = False) -> dict:
     log = _Log(quiet)
     with dm.get_session() as s:
         patient_count = s.query(Patient).count()
+        demo_count = len(_demo_patient_ids(s))
     if patient_count == 0:
         log("no patients found — run ./install.sh (or launch a client once) to "
             "load the base seed first; nothing to enrich.")
+        return {"skipped": True}
+    if demo_count == 0:
+        # Real patients only (the example data was removed, or never there):
+        # the demo layer must not add claims, appointments or payment dates
+        # to real records.
+        log("no example patients found; the demo layer leaves real patient "
+            "records alone.")
         return {"skipped": True}
 
     log(f"enriching demo data on {dm.safe_target}")
