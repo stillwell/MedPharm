@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from tests.seeds.conftest import make_ndc_zip, spl_xml
+from tests.seeds.conftest import make_ndc_zip, make_orange_book_zip, spl_xml
 
 SETID_A = "aaaaaaaa-0000-0000-0000-000000000001"
 SETID_B = "bbbbbbbb-0000-0000-0000-000000000002"
@@ -292,11 +292,12 @@ def test_a_label_with_no_matching_drug_is_tried_again_later(dm, tmp_path):
 def test_cli_full_installs_every_source_from_samples(db_path, tmp_path, monkeypatch, fast_dsld):
     from database import downloads, install_seeds, load_dailymed_spl as dmd
     from database.db_manager import DatabaseManager
-    from database.models import Medication
+    from database.models import Medication, OrangeBookProduct
     fda = fast_dsld
     cache = tmp_path / "fda-cache"
     cache.mkdir()
     make_ndc_zip(cache / "ndctext.zip")
+    make_orange_book_zip(cache / "orangebook.zip")
     get_page, _ = _fake_dsld(120)
     monkeypatch.setattr(fda, "_dsld_get_page", get_page)
     monkeypatch.setattr(dmd, "_get_page", lambda url: PAGE)
@@ -314,6 +315,7 @@ def test_cli_full_installs_every_source_from_samples(db_path, tmp_path, monkeypa
         labelled = s.query(Medication).filter(Medication.indications.isnot(None),
                                               Medication.data_source == "fda_ndc").count()
         assert labelled == 2
+        assert s.query(OrangeBookProduct).count() == 3
     # Three DailyMed files (rx part 1 and 2, animal); animal's labels match nothing.
     assert len(fetched) == 3
 
@@ -322,6 +324,7 @@ def test_cli_full_installs_every_source_from_samples(db_path, tmp_path, monkeypa
     assert len(fetched) == 3
     with dm.get_session() as s:
         assert s.query(Medication).filter_by(data_source="dsld").count() == 120
+        assert s.query(OrangeBookProduct).count() == 3
 
 
 def test_cli_full_fails_when_a_row_could_not_be_saved(db_path, tmp_path, monkeypatch, capsys):
@@ -342,7 +345,7 @@ def test_show_sizes_downloads_nothing_and_touches_no_database(db_path, monkeypat
     monkeypatch.setattr(downloads, "fetch", lambda *a, **k: pytest.fail("downloaded"))
     assert install_seeds.main(["--db", db_path, "--full", "--show-sizes"]) == 0
     out = capsys.readouterr().out
-    assert "214000 labels" in out and "8.0 GB" in out
+    assert "214000 labels" in out and "10.0 GB" in out
     assert not os.path.exists(db_path)
 
 

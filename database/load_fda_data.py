@@ -17,11 +17,12 @@
 #       NDC, dose form, route, marketing category, DEA schedule for Rx.
 #       NOT in this dataset: indications, side effects, drug interactions.
 #
-#   FDA Orange Book        https://www.accessdata.fda.gov/cder/orangebook.zip
-#       Approved Rx small-molecule products with patent + exclusivity
-#       data. ~30k product records, ~12k unique active ingredients.
-#       Used here primarily to mark NDC entries as "Rx, FDA-approved
-#       under an NDA / ANDA" with extra metadata.
+#   FDA Orange Book        https://www.fda.gov/media/76860/download
+#       Approved small-molecule products with therapeutic-equivalence
+#       codes, patents and exclusivity. ~30k product records. Loaded into
+#       its own tables (orange_book_products / _patents / _exclusivity),
+#       replaced as a whole on each run; NDC Directory drugs link to it
+#       through medications.application_number ("NDA021436").
 #
 #   NIH DSLD               https://dsld.od.nih.gov/api/...
 #       Dietary Supplement Label Database. ~150k label entries for
@@ -72,6 +73,7 @@ if str(_ROOT) not in sys.path:
 from database.db_manager import DatabaseManager
 from database.models import (
     Medication, DrugSchedule, DrugForm, DrugRoute,
+    OrangeBookProduct, OrangeBookPatent, OrangeBookExclusivity,
 )
 from database.paths import default_db_path
 from database import downloads
@@ -261,6 +263,7 @@ def _ndc_row_to_medication_kwargs(row: dict) -> Optional[dict]:
     unit = (row.get("ACTIVE_INGRED_UNIT") or row.get("ActiveIngredUnit") or "").strip()
     start_date = (row.get("STARTMARKETINGDATE") or row.get("StartMarketingDate") or "").strip()
     end_date = (row.get("ENDMARKETINGDATE") or row.get("EndMarketingDate") or "").strip()
+    appl_raw = (row.get("APPLICATIONNUMBER") or row.get("ApplicationNumber") or "").strip()
 
     schedule = _map_schedule(sched_raw)
     is_controlled = schedule != DrugSchedule.NONE
@@ -298,27 +301,166 @@ def _ndc_row_to_medication_kwargs(row: dict) -> Optional[dict]:
         pharm_classes=pharm_raw or None,
         start_marketing_date=start_date[:10] or None,
         end_marketing_date=end_date[:10] or None,
+        application_number=appl_raw.upper().replace(" ", "")[:16] or None,
     )
 
 
-# ── Orange Book overlay ───────────────────────────────────────────────────────
-# Orange Book ships with products.txt — same kind of TSV. We use it to
-# enrich existing FDA NDC rows with patent/approval metadata. The Orange
-# Book key is Appl_No + Product_No, not NDC, so this is best-effort matching
-# on (manufacturer, generic name) with strength as a tiebreaker.
+# ── Orange Book ───────────────────────────────────────────────────────────────
+# The Orange Book ZIP holds three "~"-separated text files:
+#   products.txt     one row per approved product (application + product no.)
+#                    with its TE code, RLD/RS flags and RX/OTC/DISCN status
+#   patent.txt       patents listed against each product
+#   exclusivity.txt  marketing exclusivity per product
+# They load into orange_book_products / _patents / _exclusivity (models.py).
+# The NDC Directory's APPLICATIONNUMBER ("NDA021436") is stored on each
+# medication, so a drug links to its Orange Book products by that number.
+
+def _ob_key(name: str) -> str:
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def _iter_ob_file(zf: zipfile.ZipFile, base: str) -> Iterator[dict]:
+    member = next((n for n in zf.namelist()
+                   if Path(n).name.lower() == f"{base}.txt"), None)
+    if not member:
+        raise RuntimeError(f"{base}.txt not found in the Orange Book ZIP")
+    with zf.open(member) as fh:
+        text_stream = io.TextIOWrapper(fh, encoding="windows-1252",
+                                       errors="replace", newline="")
+        reader = csv.reader(text_stream, delimiter="~")
+        header = [_ob_key(h) for h in next(reader, [])]
+        for values in reader:
+            if not any(v.strip() for v in values):
+                continue
+            yield {k: (values[i].strip() if i < len(values) else "")
+                   for i, k in enumerate(header)}
+
 
 def _iter_orange_book_rows(zip_path: Path) -> Iterator[dict]:
+    """products.txt rows (kept for callers of the old helper)."""
     with zipfile.ZipFile(zip_path) as zf:
-        prod_name = next((n for n in zf.namelist()
-                          if n.lower().endswith("products.txt")), None)
-        if not prod_name:
-            raise RuntimeError(f"products.txt not found in {zip_path}")
-        with zf.open(prod_name) as fh:
-            text_stream = io.TextIOWrapper(fh, encoding="windows-1252",
-                                           errors="replace", newline="")
-            reader = csv.DictReader(text_stream, delimiter="~")
-            for row in reader:
-                yield row
+        yield from _iter_ob_file(zf, "products")
+
+
+def _ob_date(text: str):
+    """'Mar 2, 2027' -> date; anything else (e.g. 'Approved Prior to
+    Jan 1, 1982', blank) -> None."""
+    text = (text or "").strip()
+    for fmt in ("%b %d, %Y", "%b %d,%Y", "%m/%d/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _ob_application(appl_type: str, appl_no: str) -> str:
+    return ("NDA" if appl_type.upper() == "N" else "ANDA") + appl_no.zfill(6)
+
+
+def _ob_ids(row: dict) -> Optional[tuple[str, str, str]]:
+    appl_type = row.get("appltype", "").upper()[:1]
+    appl_no = row.get("applno", "")
+    product_no = row.get("productno", "")
+    if appl_type not in ("N", "A") or not appl_no.isdigit() or not product_no.isdigit():
+        return None
+    return appl_type, appl_no.zfill(6), product_no.zfill(3)
+
+
+def _ob_flag(value: str) -> bool:
+    return (value or "").strip().upper() in ("Y", "YES", "TRUE", "1")
+
+
+def parse_orange_book(zip_path: Path, max_rows: Optional[int] = None
+                      ) -> tuple[list[dict], list[dict], list[dict], int]:
+    """Read all three Orange Book files. Returns products, patents,
+    exclusivity (as column dicts, duplicates dropped) and the number of
+    rows skipped as unreadable."""
+    products: dict[tuple, dict] = {}
+    patents: dict[tuple, dict] = {}
+    exclusivity: dict[tuple, dict] = {}
+    skipped = 0
+    with zipfile.ZipFile(zip_path) as zf:
+        for n, row in enumerate(_iter_ob_file(zf, "products")):
+            if max_rows is not None and n >= max_rows:
+                break
+            ids = _ob_ids(row)
+            if ids is None or not row.get("ingredient"):
+                skipped += 1
+                continue
+            appl_type, appl_no, product_no = ids
+            approval_text = row.get("approvaldate", "")
+            products.setdefault(ids, dict(
+                appl_type=appl_type, appl_no=appl_no, product_no=product_no,
+                application_number=_ob_application(appl_type, appl_no),
+                ingredient=row["ingredient"][:400],
+                dosage_form_route=row.get("dfroute", "")[:200] or None,
+                trade_name=row.get("tradename", "")[:200] or None,
+                applicant=row.get("applicant", "")[:100] or None,
+                applicant_full_name=row.get("applicantfullname", "")[:300] or None,
+                strength=row.get("strength", "")[:300] or None,
+                te_code=row.get("tecode", "")[:20] or None,
+                approval_date=_ob_date(approval_text),
+                approval_date_text=approval_text[:60] or None,
+                is_reference_listed_drug=_ob_flag(row.get("rld", "")),
+                is_reference_standard=_ob_flag(row.get("rs", "")),
+                market_status=row.get("type", "").upper()[:8] or None,
+            ))
+        for n, row in enumerate(_iter_ob_file(zf, "patent")):
+            if max_rows is not None and n >= max_rows:
+                break
+            ids = _ob_ids(row)
+            patent_no = row.get("patentno", "")
+            if ids is None or not patent_no:
+                skipped += 1
+                continue
+            use_code = row.get("patentusecode", "")[:20]
+            patents.setdefault(ids + (patent_no, use_code), dict(
+                appl_type=ids[0], appl_no=ids[1], product_no=ids[2],
+                patent_no=patent_no[:20],
+                expires_on=_ob_date(row.get("patentexpiredatetext", "")),
+                covers_drug_substance=_ob_flag(row.get("drugsubstanceflag", "")),
+                covers_drug_product=_ob_flag(row.get("drugproductflag", "")),
+                use_code=use_code,
+                delist_requested=_ob_flag(row.get("delistflag", "")),
+                submitted_on=_ob_date(row.get("submissiondate", "")),
+            ))
+        for n, row in enumerate(_iter_ob_file(zf, "exclusivity")):
+            if max_rows is not None and n >= max_rows:
+                break
+            ids = _ob_ids(row)
+            code = row.get("exclusivitycode", "")
+            if ids is None or not code:
+                skipped += 1
+                continue
+            exclusivity.setdefault(ids + (code,), dict(
+                appl_type=ids[0], appl_no=ids[1], product_no=ids[2],
+                code=code[:20],
+                expires_on=_ob_date(row.get("exclusivitydate", "")),
+            ))
+    return list(products.values()), list(patents.values()), list(exclusivity.values()), skipped
+
+
+def replace_orange_book(db: DatabaseManager, products: list[dict],
+                        patents: list[dict], exclusivity: list[dict]) -> int:
+    """Swap the stored Orange Book for this snapshot in one transaction:
+    on any error nothing changes. Returns how many medications link to the
+    new snapshot through their application number."""
+    from sqlalchemy import delete, func, insert, select
+    with db.get_session() as session:
+        for model in (OrangeBookExclusivity, OrangeBookPatent, OrangeBookProduct):
+            session.execute(delete(model))
+        for model, rows in ((OrangeBookProduct, products),
+                            (OrangeBookPatent, patents),
+                            (OrangeBookExclusivity, exclusivity)):
+            for i in range(0, len(rows), COMMIT_BATCH):
+                session.execute(insert(model), rows[i:i + COMMIT_BATCH])
+        linked = session.execute(
+            select(func.count(Medication.id)).where(
+                Medication.application_number.in_(
+                    select(OrangeBookProduct.application_number)))
+        ).scalar()
+    return linked or 0
 
 
 # ── DSLD (NIH dietary supplements) ────────────────────────────────────────────
@@ -613,27 +755,31 @@ def cmd_ndc(args, db: DatabaseManager, cache_dir: Path) -> _UpsertStats:
 
 
 def cmd_orange_book(args, db: DatabaseManager, cache_dir: Path) -> _UpsertStats:
-    """Orange Book is currently treated as an enrichment marker only:
-    we touch existing Rx NDC rows by manufacturer + generic-name match
-    and stamp them with marketing_category if missing. A full join on the
-    FDA Application Number would require also loading package.txt; that
-    is out of scope here. The stub stays useful as the future home for
-    that logic."""
+    """Load the FDA Orange Book: approved products with their therapeutic-
+    equivalence codes, patents and exclusivity. Each run replaces the
+    stored snapshot with the current one, so re-running never duplicates
+    and products the FDA has dropped disappear. Drugs from the NDC
+    Directory link to it through their application number."""
     print("\n=== FDA Orange Book ===")
     zip_path = cache_dir / "orangebook.zip"
     _download_with_cache(ORANGE_BOOK_URL, zip_path, force=args.refresh,
-                          label="orange-book")
+                         label="orange-book")
+    products, patents, exclusivity, skipped = parse_orange_book(
+        zip_path, max_rows=args.max_rows)
+    if not products:
+        raise RuntimeError("the Orange Book ZIP held no readable products")
     stats = _UpsertStats()
+    stats.skipped = skipped
+    print(f"  [orange-book] {len(products)} products, {len(patents)} patents, "
+          f"{len(exclusivity)} exclusivity entries"
+          + (f", {skipped} unreadable row(s) skipped" if skipped else ""))
     if args.dry_run:
-        print("  [orange-book] dry-run: parsing only, no DB writes")
-    seen = 0
-    for row in _iter_orange_book_rows(zip_path):
-        seen += 1
-        if args.max_rows is not None and seen >= args.max_rows:
-            break
-    stats.skipped = seen
-    print(f"  [orange-book] inspected {seen} rows; full enrichment is a TODO. "
-          "NDC marketing_category is already populated from the NDC pass.")
+        print("  [orange-book] dry-run: parsed only, no DB writes")
+        return stats
+    linked = replace_orange_book(db, products, patents, exclusivity)
+    stats.inserted = len(products) + len(patents) + len(exclusivity)
+    print(f"  [orange-book] DONE  {linked} medication(s) link to it by "
+          f"application number")
     return stats
 
 

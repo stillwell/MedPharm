@@ -192,6 +192,7 @@ class DatabaseManager:
             ("pharm_classes",         "TEXT"),
             ("start_marketing_date",  "VARCHAR(10)"),
             ("end_marketing_date",    "VARCHAR(10)"),
+            ("application_number",    "VARCHAR(16)"),
         ]
 
         # Engine-specific index expressions. MySQL doesn't support
@@ -204,12 +205,14 @@ class DatabaseManager:
                 "ix_medications_data_source":        "data_source",
                 "ix_medications_brand_name_lower":   "lower(brand_name)",
                 "ix_medications_generic_name_lower": "lower(generic_name)",
+                "ix_medications_application_number": "application_number",
             }
         else:
             wanted_idx = {
                 "ix_medications_data_source": "data_source",
                 "ix_medications_brand_name":  "brand_name",
                 "ix_medications_generic_name": "generic_name",
+                "ix_medications_application_number": "application_number",
             }
 
         # users.npi was added to support assigning prescriber NPI on

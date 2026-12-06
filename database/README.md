@@ -58,11 +58,12 @@ python -m database.install_seeds --verify-only   # just check an existing databa
 
 ```bash
 python -m database.install_seeds --full --show-sizes   # what it will download; downloads nothing
-python -m database.install_seeds --full                # FDA NDC + every NIH DSLD label + every DailyMed label
+python -m database.install_seeds --full                # FDA NDC + Orange Book + every NIH DSLD label + every DailyMed label
 ```
 
-`--full` is `--fda all --dailymed-all`: the whole FDA NDC Directory, every
-NIH DSLD supplement label (paged through the DSLD API, which has no single
+`--full` is `--fda all --dailymed-all`: the whole FDA NDC Directory, the
+FDA Orange Book (approved products with therapeutic-equivalence codes,
+patents and exclusivity), every NIH DSLD supplement label (paged through the DSLD API, which has no single
 file), and DailyMed's full release (every label set it publishes: human
 prescription, human OTC, homeopathic, animal and the remainder). The list
 of DailyMed files is read from DailyMed's "Download All Drug Labels" page
@@ -105,15 +106,18 @@ Order and rules that keep the data sets from clashing:
 | 1 | `seed_data.py` | staff, patients, 55 drugs, interaction rules, billing | anything, once staff accounts exist |
 | 2 | `seed_expanded.py` | symptoms, conditions, 20 extra drugs | drugs the base seed already lists (same brand + strength) |
 | 3 | `seed_demo.py` | NPIs, today's appointments, claims | rows it already made |
-| 4 | `load_fda_data.py` | FDA NDC / NIH DSLD rows, keyed on 5-4-2 NDC | hand-curated (`data_source = 'seed'`) rows |
+| 4 | `load_fda_data.py` | FDA NDC / NIH DSLD rows, keyed on 5-4-2 NDC; Orange Book tables (`orange_book_products`, `_patents`, `_exclusivity`), replaced whole on each load and linked to drugs by `medications.application_number` | hand-curated (`data_source = 'seed'`) rows |
 | 5 | `load_dailymed_spl.py` | label text on bulk-loaded rows | hand-curated rows |
 
 The verify step fails on missing tables, no admin account, an empty
 catalogue, unnamed drugs, self- or dangling interaction rules, an empty
 symptoms/conditions catalogue, or prescriptions/claims/appointments that
 point at missing rows. It warns about a curated drug listed twice, FDA
-rows whose NDC isn't in 5-4-2 form, and both `medpharm_erp.db` and
-`data/medpharm.db` existing side by side.
+rows whose NDC isn't in 5-4-2 form, both `medpharm_erp.db` and
+`data/medpharm.db` existing side by side, Orange Book patents or
+exclusivity naming a product the Orange Book doesn't list, and an Orange
+Book that no drug links to (run `--fda ndc` again to fill in application
+numbers on an older database).
 
 ---
 

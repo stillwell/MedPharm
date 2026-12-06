@@ -29,15 +29,16 @@ then checks the result:
   3. demo layer       database/seed_demo.py      NPIs, today's appointments,
                                                  insurance claims
   4. FDA / NIH        database/load_fda_data.py  (optional) FDA NDC Directory,
-                                                 NIH DSLD supplements
+                                                 FDA Orange Book, NIH DSLD
+                                                 supplements
   5. DailyMed labels  database/load_dailymed_spl.py
                                                  (optional) label text for
                                                  the bulk-loaded drugs
   6. verify           checks the database is consistent (below)
 
 Every step is idempotent: running the whole thing again adds nothing and
-changes nothing that is already there. --full (FDA NDC Directory, every
-NIH DSLD label and every DailyMed label) is tens of gigabytes; if it is
+changes nothing that is already there. --full (FDA NDC Directory, FDA
+Orange Book, every NIH DSLD label and every DailyMed label) is tens of gigabytes; if it is
 stopped or a download breaks, run the same command again and it picks up
 where it left off. The launchers (desktop, portal,
 API, Docker) call :func:`install_all` on start-up, so whichever entry
@@ -84,7 +85,7 @@ from database.db_manager import DatabaseManager
 from database.models import (
     Base, User, UserRole, Patient, Medication, MedicationInteraction,
     Symptom, Condition, PrescriptionItem, Invoice, InsuranceClaim,
-    Appointment,
+    Appointment, OrangeBookProduct, OrangeBookPatent, OrangeBookExclusivity,
 )
 
 
@@ -133,8 +134,10 @@ def _load_fda(dm: DatabaseManager, sources: list[str], cache_dir: Path,
 
     args = argparse.Namespace(refresh=refresh, max_rows=max_rows,
                               dry_run=False)
-    commands = {"ndc": fda.cmd_ndc, "dsld": fda.cmd_dsld}
-    wanted = ["ndc", "dsld"] if "all" in sources else sources
+    commands = {"ndc": fda.cmd_ndc, "orange-book": fda.cmd_orange_book,
+                "dsld": fda.cmd_dsld}
+    wanted = (list(commands) if "all" in sources
+              else [name for name in commands if name in sources])
     failures = []
     for name in wanted:
         try:
@@ -345,6 +348,34 @@ def verify(dm: DatabaseManager) -> VerifyReport:
                         .filter(Patient.id.is_(None)).scalar())
         report.add("appointments point at real patients", orphan_appts == 0,
                    f"{orphan_appts} appointment(s)" if orphan_appts else "")
+
+        # FDA Orange Book (only once it has been loaded)
+        ob_products = s.query(func.count(OrangeBookProduct.id)).scalar()
+        if ob_products:
+            orphans = 0
+            for model in (OrangeBookPatent, OrangeBookExclusivity):
+                orphans += (s.query(func.count(model.id))
+                            .outerjoin(OrangeBookProduct, and_(
+                                OrangeBookProduct.appl_type == model.appl_type,
+                                OrangeBookProduct.appl_no == model.appl_no,
+                                OrangeBookProduct.product_no == model.product_no))
+                            .filter(OrangeBookProduct.id.is_(None)).scalar())
+            report.add("Orange Book patents and exclusivity point at real products",
+                       orphans == 0,
+                       f"{orphans} row(s) name a product the Orange Book doesn't list"
+                       if orphans else f"{ob_products} products", level="warning")
+            fda_rows = (s.query(func.count(Medication.id))
+                        .filter(Medication.data_source == "fda_ndc").scalar())
+            linked = (s.query(func.count(Medication.id))
+                      .filter(Medication.application_number.in_(
+                          s.query(OrangeBookProduct.application_number)))
+                      .scalar())
+            report.add("Orange Book linked to drugs", linked > 0 or not fda_rows,
+                       f"{linked} drug(s) linked by application number" if linked
+                       else ("no FDA drug carries an application number yet; "
+                             "run --fda ndc again to fill them in" if fda_rows
+                             else "no FDA NDC drugs loaded to link to"),
+                       level="warning")
     return report
 
 
@@ -367,12 +398,13 @@ def _show_sizes(fda_sources: list[str], dailymed_sets: list[str]) -> int:
     total = 0
     unknown = False
     print("Downloads:")
-    wanted = {"ndc", "dsld"} if "all" in fda_sources else set(fda_sources)
-    if "ndc" in wanted:
-        n = downloads.remote_size(fda.NDC_URL)
-        total += n or 0
-        unknown |= n is None
-        print(f"  {downloads.human_size(n):>12}  {fda.NDC_URL}")
+    wanted = {"ndc", "orange-book", "dsld"} if "all" in fda_sources else set(fda_sources)
+    for name, url in (("ndc", fda.NDC_URL), ("orange-book", fda.ORANGE_BOOK_URL)):
+        if name in wanted:
+            n = downloads.remote_size(url)
+            total += n or 0
+            unknown |= n is None
+            print(f"  {downloads.human_size(n):>12}  {url}")
     if "dsld" in wanted:
         try:
             count = (fda._dsld_get_page(0, 1, retries=1).get("stats") or {}).get("count")
@@ -413,8 +445,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                    help="SQLAlchemy URL (default: $MEDPHARM_DATABASE_URL)")
     p.add_argument("--no-demo", action="store_true",
                    help="skip the demo layer (today's appointments, claims)")
-    p.add_argument("--fda", action="append", choices=["ndc", "dsld", "all"], default=[],
-                   help="also load FDA NDC Directory / NIH DSLD (downloads; repeatable)")
+    p.add_argument("--fda", action="append", choices=["ndc", "orange-book", "dsld", "all"],
+                   default=[],
+                   help="also load the FDA NDC Directory, FDA Orange Book or "
+                        "NIH DSLD (downloads; repeatable; all = every one)")
     p.add_argument("--fda-cache-dir", type=Path, default=FDA_CACHE,
                    help=f"download cache for --fda (default: {FDA_CACHE})")
     p.add_argument("--refresh", action="store_true",
