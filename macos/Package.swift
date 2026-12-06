@@ -37,7 +37,14 @@ let package = Package(
                 "Models/Models.swift",
                 "Services/QRConfigParser.swift",
                 "Services/DrugInfoURL.swift",
+                "Services/PasswordChangeForm.swift",
             ]
+        ),
+        // `swift test --package-path .` on any Mac (no simulator needed).
+        .testTarget(
+            name: "MedPharmCoreTests",
+            dependencies: ["MedPharmCore"],
+            path: "Tests/MedPharmCoreTests"
         ),
     ]
 )

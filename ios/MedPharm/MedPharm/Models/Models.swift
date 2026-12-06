@@ -19,6 +19,18 @@ struct LoginResponse: Decodable {
     let access_token: String
     let refresh_token: String
     let user: UserInfo
+    /// True while the account still has a temporary password set by the clinic.
+    let password_change_required: Bool?
+}
+
+struct ChangePasswordRequest: Encodable {
+    let current_password: String
+    let new_password: String
+}
+
+struct PasswordRulesResponse: Decodable {
+    let rules: String?
+    let min_length: Int?
 }
 
 struct UserInfo: Decodable, Identifiable {

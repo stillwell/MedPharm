@@ -419,3 +419,45 @@ def test_only_admins_get_the_accounts_page():
     src = open("qt_app/main_window.py").read()
     assert "self.NAV_ITEMS + (self.ADMIN_NAV_ITEMS if self.is_admin else [])" in src
     assert "if self.is_admin:\n            self.accounts_widget = AccountsWidget(" in src
+
+
+def test_password_rules_endpoint_for_the_apps(api, dm):
+    # The mobile and Windows apps show these words beside the new-password field.
+    assert api.get("/api/v1/auth/password/rules").status_code == 401
+    hdr, _ = login_api(api, "patient", "jsmith_portal", "patient123")
+    r = api.get("/api/v1/auth/password/rules", headers=hdr)
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["rules"] == AccountManager(dm).password_rules()
+    assert body["min_length"] == AccountManager(dm).policy.min_length
+
+
+def test_password_rules_readable_while_a_reset_is_pending(api, dm):
+    admin = _admin_hdr(api)
+    uid = _staff_id(dm, "pharm.davis")
+    assert api.post(f"/api/v1/admin/users/{uid}/password", headers=admin,
+                    json={"password": STRONG}).status_code == 200
+    hdr, body = login_api(api, "staff", "pharm.davis", STRONG)
+    assert body["password_change_required"] is True
+    assert api.get("/api/v1/auth/password/rules", headers=hdr).status_code == 200
+    assert api.get("/api/v1/staff/dashboard", headers=hdr).status_code == 403
+
+
+def test_portal_account_changes_own_password_over_the_api(api, dm):
+    # The flow the apps' password screen drives: change, old token stops, new password signs in.
+    hdr, _ = login_api(api, "patient", "jsmith_portal", "patient123")
+    r = api.post("/api/v1/auth/password", headers=hdr,
+                 json={"current_password": "wrong-one", "new_password": STRONGER})
+    assert r.status_code == 400 and "current password" in r.get_json()["error"]
+    r = api.post("/api/v1/auth/password", headers=hdr,
+                 json={"current_password": "patient123", "new_password": "short"})
+    assert r.status_code == 400
+    r = api.post("/api/v1/auth/password", headers=hdr,
+                 json={"current_password": "patient123", "new_password": STRONGER})
+    assert r.status_code == 200, r.get_json()
+    assert api.get("/api/v1/patient/dashboard", headers=hdr).status_code == 401
+    r = api.post("/api/v1/auth/login/patient",
+                 json={"username": "jsmith_portal", "password": "patient123"})
+    assert r.status_code == 401
+    hdr, body = login_api(api, "patient", "jsmith_portal", STRONGER)
+    assert body["password_change_required"] is False

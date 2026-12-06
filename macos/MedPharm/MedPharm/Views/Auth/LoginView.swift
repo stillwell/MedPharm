@@ -117,6 +117,17 @@ struct LoginView: View {
                         SecureField("", text: $password).textFieldStyle(MPTextFieldStyle())
                     }
 
+                    if let notice = authManager.notice {
+                        Text(notice)
+                            .foregroundColor(MPColor.success)
+                            .font(.caption)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10).fill(MPColor.success.opacity(0.12))
+                            )
+                    }
+
                     if let error = authManager.errorMessage {
                         Text(error)
                             .foregroundColor(MPColor.danger)

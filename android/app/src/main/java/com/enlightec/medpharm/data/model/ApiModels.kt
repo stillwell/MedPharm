@@ -16,6 +16,18 @@ data class LoginResponse(
     @SerializedName("access_token") val accessToken: String,
     @SerializedName("refresh_token") val refreshToken: String,
     val user: UserInfo,
+    // True while the account still has a temporary password set by the clinic.
+    @SerializedName("password_change_required") val passwordChangeRequired: Boolean = false,
+)
+
+data class ChangePasswordRequest(
+    @SerializedName("current_password") val currentPassword: String,
+    @SerializedName("new_password") val newPassword: String,
+)
+
+data class PasswordRulesResponse(
+    val rules: String? = null,
+    @SerializedName("min_length") val minLength: Int? = null,
 )
 
 data class UserInfo(

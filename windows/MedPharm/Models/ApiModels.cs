@@ -15,6 +15,14 @@ public class LoginResponse
     [JsonProperty("access_token")] public string AccessToken { get; set; } = "";
     [JsonProperty("refresh_token")] public string RefreshToken { get; set; } = "";
     [JsonProperty("user")] public UserInfo User { get; set; } = new();
+    // True while the account still has a temporary password set by the clinic.
+    [JsonProperty("password_change_required")] public bool PasswordChangeRequired { get; set; }
+}
+
+public class PasswordRulesResponse
+{
+    [JsonProperty("rules")] public string? Rules { get; set; }
+    [JsonProperty("min_length")] public int? MinLength { get; set; }
 }
 
 public class UserInfo

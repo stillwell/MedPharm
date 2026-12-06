@@ -17,7 +17,12 @@ struct MedPharmApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if authManager.isAuthenticated {
+            if authManager.isAuthenticated && authManager.passwordChangeRequired {
+                NavigationStack {
+                    ChangePasswordView(forced: true)
+                }
+                .environmentObject(authManager)
+            } else if authManager.isAuthenticated {
                 MainTabView()
                     .environmentObject(authManager)
             } else {

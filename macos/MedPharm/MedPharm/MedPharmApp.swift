@@ -15,7 +15,15 @@ struct MedPharmApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if authManager.isAuthenticated {
+                if authManager.isAuthenticated && authManager.passwordChangeRequired {
+                    ZStack {
+                        MPBackground()
+                        ChangePasswordView(forced: true)
+                    }
+                    .environmentObject(authManager)
+                    .frame(width: 520, height: 600)
+                    .preferredColorScheme(.dark)
+                } else if authManager.isAuthenticated {
                     MainView()
                         .environmentObject(authManager)
                         .frame(minWidth: 1100, minHeight: 720)

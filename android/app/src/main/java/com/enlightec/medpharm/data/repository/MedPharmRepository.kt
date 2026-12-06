@@ -11,6 +11,7 @@ package com.enlightec.medpharm.data.repository
 import com.enlightec.medpharm.data.api.ApiClient
 import com.enlightec.medpharm.data.model.AppointmentsResponse
 import com.enlightec.medpharm.data.model.BillingData
+import com.enlightec.medpharm.data.model.ChangePasswordRequest
 import com.enlightec.medpharm.data.model.DashboardData
 import com.enlightec.medpharm.data.model.InsuranceClaimsResponse
 import com.enlightec.medpharm.data.model.LoginResponse
@@ -20,6 +21,7 @@ import com.enlightec.medpharm.data.model.MessageThreadDetailResponse
 import com.enlightec.medpharm.data.model.MessageThreadsResponse
 import com.enlightec.medpharm.data.model.NewThreadRequest
 import com.enlightec.medpharm.data.model.NewThreadResponse
+import com.enlightec.medpharm.data.model.PasswordRulesResponse
 import com.enlightec.medpharm.data.model.PatientProfile
 import com.enlightec.medpharm.data.model.ProvidersResponse
 import com.enlightec.medpharm.data.model.ReplyRequest
@@ -43,6 +45,12 @@ class MedPharmRepository {
 
     suspend fun register(request: RegisterRequest): Resource<MessageResponse> =
         safeCall { api.register(request) }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String): Resource<MessageResponse> =
+        safeCall { api.changePassword(ChangePasswordRequest(currentPassword, newPassword)) }
+
+    suspend fun getPasswordRules(): Resource<PasswordRulesResponse> =
+        safeCall { api.getPasswordRules() }
 
     suspend fun getPatientDashboard(): Resource<DashboardData> =
         safeCall { api.getDashboard() }

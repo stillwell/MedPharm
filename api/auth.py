@@ -125,7 +125,7 @@ def account_is_active(payload: dict) -> bool:
 # While an administrator-set temporary password is in place, a token can only
 # be used to replace it (and to set up two-step verification).
 PASSWORD_CHANGE_ENDPOINTS = frozenset({
-    "api.change_own_password", "api.my_mfa_status", "api.my_mfa_setup",
+    "api.change_own_password", "api.my_password_rules", "api.my_mfa_status", "api.my_mfa_setup",
     "api.my_mfa_confirm",
 })
 

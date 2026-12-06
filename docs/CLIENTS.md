@@ -304,6 +304,7 @@ Every mobile / desktop client speaks the same REST surface documented in [API.md
 2. `GET /patient/dashboard` → render home screen
 3. Feature screens hit `/patient/prescriptions`, `/patient/billing`, etc.
 4. On `401`, call `POST /auth/refresh` with the refresh token; on repeated `401`, force logout.
+5. If the login reply has `password_change_required: true` (the clinic set a temporary password), show only the change-password screen until `POST /auth/password` succeeds; `GET /auth/password/rules` gives the wording for the new-password hint. A successful change revokes every token for the account, so sign out and ask for the new password.
 
 A reference implementation lives in each client's `APIClient` / `ApiClient` / `ApiService` class.
 
@@ -342,6 +343,7 @@ Never log tokens, never send them to analytics, never include them in crash repo
 | Symptoms / conditions | ✅ | — | ✅ | ✅ | ✅ | — |
 | Analytics (charts) | ✅ | — | — | — | — | — |
 | Profile edit | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| Change own password | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Role | Staff | Patient | Patient | Patient | Patient | Patient |
 
 ✅ = implemented · — = not in scope for that client.

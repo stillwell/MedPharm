@@ -105,6 +105,19 @@ public partial class LoginWindow : Window
 
             App.Api.SetToken(response.AccessToken);
 
+            // While the clinic's temporary password is in place the server
+            // refuses everything else, so a new password comes first.
+            if (response.PasswordChangeRequired)
+            {
+                var changed = new ChangePasswordDialog(forced: true) { Owner = this }.ShowDialog() == true;
+                App.Tokens.Clear();
+                App.Api.ClearToken();
+                PasswordBox.Clear();
+                if (changed) ShowNotice(ChangePasswordDialog.ChangedNotice);
+                else ShowError("Choose a new password to finish signing in.");
+                return;
+            }
+
             var main = new MainWindow();
             main.Show();
             Close();
@@ -133,6 +146,12 @@ public partial class LoginWindow : Window
         {
             LoginButton.IsEnabled = true;
         }
+    }
+
+    public void ShowNotice(string message)
+    {
+        StatusText.Foreground = (System.Windows.Media.Brush)Application.Current.Resources["MPSuccess"];
+        StatusText.Text = message;
     }
 
     private void ShowError(string message)

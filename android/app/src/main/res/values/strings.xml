@@ -105,6 +105,19 @@
     <string name="action_profile">Profile</string>
     <string name="action_medications">Medications</string>
     <string name="action_logout">Logout</string>
+    <string name="action_change_password">Change Password</string>
+
+    <!-- Change password -->
+    <string name="change_password_title">Change Password</string>
+    <string name="change_password_intro">You\'ll be signed out everywhere, including here, and can sign in again with the new password.</string>
+    <string name="change_password_forced_intro">Your password was reset by the clinic. Choose a new one to continue.</string>
+    <string name="change_password_rules_default">Use a long password with an uppercase letter, a lowercase letter, a digit and a symbol.</string>
+    <string name="hint_current_password">Current password</string>
+    <string name="hint_temporary_password">Temporary password</string>
+    <string name="hint_new_password">New password</string>
+    <string name="hint_confirm_password">Confirm new password</string>
+    <string name="change_password_save">Change Password</string>
+    <string name="change_password_done">Password changed. Sign in again with your new password.</string>
 
     <!-- Payment -->
     <string name="payment_amount">Payment Amount</string>

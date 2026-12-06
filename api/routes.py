@@ -285,6 +285,16 @@ def change_own_password():
     return jsonify({"message": "Password changed. Sign in again with the new password."})
 
 
+@api_bp.route("/auth/password/rules", methods=["GET"])
+@token_required
+def my_password_rules():
+    """What a new password needs, in words the apps show beside the field.
+    Readable while a clinic-set temporary password is still in place."""
+    accounts = _accounts()
+    return jsonify({"rules": accounts.password_rules(),
+                    "min_length": accounts.policy.min_length})
+
+
 @api_bp.route("/auth/mfa", methods=["GET"])
 @staff_required
 def my_mfa_status():
