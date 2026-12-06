@@ -693,22 +693,59 @@ class DatabaseManager:
                 Medication.drug_class).limit(limit).all()
             return [r[0] for r in rows if r[0]]
 
+    # ── Interaction rules, matched by active ingredient ─────────────────
+    # A rule is stored between two hand-curated rows, but the same drug is
+    # in the catalogue under other rows too (other strengths and brands,
+    # every FDA NDC package). Rules therefore apply to every row that shares
+    # an active ingredient with either side (database/ingredients.py).
+
+    @staticmethod
+    def _interaction_rules(session) -> list[dict]:
+        from sqlalchemy.orm import aliased
+        from database.ingredients import ingredient_key
+        ma, mb = aliased(Medication), aliased(Medication)
+        rows = (session.query(MedicationInteraction, ma, mb)
+                .join(ma, ma.id == MedicationInteraction.medication_a_id)
+                .join(mb, mb.id == MedicationInteraction.medication_b_id)
+                .all())
+        return [{
+            "rule": inter, "a": a, "b": b,
+            "key_a": ingredient_key(a.generic_name) or frozenset({f"#{a.id}"}),
+            "key_b": ingredient_key(b.generic_name) or frozenset({f"#{b.id}"}),
+        } for inter, a, b in rows]
+
+    @staticmethod
+    def _med_key(med) -> frozenset:
+        from database.ingredients import ingredient_key
+        # A row with no usable generic name still matches its own rules.
+        return ingredient_key(med.generic_name) or frozenset({f"#{med.id}"})
+
+    @staticmethod
+    def _rules_between(rules: list[dict], key_x: frozenset,
+                       key_y: frozenset) -> list[dict]:
+        return [r for r in rules
+                if (not r["key_a"].isdisjoint(key_x) and not r["key_b"].isdisjoint(key_y))
+                or (not r["key_a"].isdisjoint(key_y) and not r["key_b"].isdisjoint(key_x))]
+
     def get_medication_interactions(self, med_id: int) -> list[dict]:
         with self.get_session() as session:
-            interactions = session.query(MedicationInteraction).filter(
-                or_(
-                    MedicationInteraction.medication_a_id == med_id,
-                    MedicationInteraction.medication_b_id == med_id
-                )
-            ).all()
+            med = session.get(Medication, med_id)
+            if not med:
+                return []
+            key = self._med_key(med)
             result = []
-            for inter in interactions:
-                other_id = inter.medication_b_id if inter.medication_a_id == med_id else inter.medication_a_id
-                other_med = session.get(Medication, other_id)
+            for r in self._interaction_rules(session):
+                if not r["key_a"].isdisjoint(key):
+                    other = r["b"]
+                elif not r["key_b"].isdisjoint(key):
+                    other = r["a"]
+                else:
+                    continue
+                inter = r["rule"]
                 result.append({
                     "id": inter.id,
-                    "other_medication": other_med.brand_name if other_med else "Unknown",
-                    "other_medication_id": other_id,
+                    "other_medication": other.brand_name if other else "Unknown",
+                    "other_medication_id": other.id,
                     "severity": inter.severity.value,
                     "description": inter.description
                 })
@@ -716,23 +753,25 @@ class DatabaseManager:
 
     def check_interactions(self, medication_ids: list[int]) -> list[dict]:
         with self.get_session() as session:
+            meds = {m.id: m for m in session.query(Medication)
+                    .filter(Medication.id.in_(list(medication_ids))).all()}
+            rules = self._interaction_rules(session)
             results = []
             for i, mid_a in enumerate(medication_ids):
                 for mid_b in medication_ids[i + 1:]:
-                    inter = session.query(MedicationInteraction).filter(
-                        or_(
-                            and_(MedicationInteraction.medication_a_id == mid_a,
-                                 MedicationInteraction.medication_b_id == mid_b),
-                            and_(MedicationInteraction.medication_a_id == mid_b,
-                                 MedicationInteraction.medication_b_id == mid_a)
-                        )
-                    ).first()
-                    if inter:
-                        med_a = session.get(Medication, mid_a)
-                        med_b = session.get(Medication, mid_b)
+                    med_a, med_b = meds.get(mid_a), meds.get(mid_b)
+                    if not (med_a and med_b) or mid_a == mid_b:
+                        continue
+                    seen = set()
+                    for r in self._rules_between(rules, self._med_key(med_a),
+                                                 self._med_key(med_b)):
+                        inter = r["rule"]
+                        if inter.id in seen:
+                            continue
+                        seen.add(inter.id)
                         results.append({
-                            "medication_a": med_a.brand_name if med_a else "?",
-                            "medication_b": med_b.brand_name if med_b else "?",
+                            "medication_a": med_a.brand_name,
+                            "medication_b": med_b.brand_name,
                             "severity": inter.severity.value,
                             "description": inter.description
                         })
@@ -2309,51 +2348,50 @@ class DatabaseManager:
                         "message": f"Patient has documented allergy to {a.allergen}",
                     })
 
-            # Active prescriptions for the same drug, or another drug in the
-            # same class (duplicate therapy)
-            same = Medication.id == medication_id
-            if med.drug_class:
-                same = or_(same, Medication.drug_class == med.drug_class)
-            active_rx = (session.query(PrescriptionItem)
-                                 .join(Prescription)
-                                 .join(Medication)
-                                 .filter(Prescription.patient_id == patient_id,
-                                         Prescription.status == PrescriptionStatus.ACTIVE,
-                                         same)
-                                 .all())
-            for item in active_rx:
-                if item.medication_id == medication_id:
-                    msg = f"Patient already has an active prescription for {med.generic_name}"
-                else:
-                    msg = (f"Patient already taking {item.medication.generic_name} "
+            # Active prescriptions for the same drug (any row sharing an
+            # active ingredient), or another drug in the same class
+            # (duplicate therapy).
+            med_key = self._med_key(med)
+            active_items = (session.query(PrescriptionItem)
+                            .join(Prescription)
+                            .filter(Prescription.patient_id == patient_id,
+                                    Prescription.status == PrescriptionStatus.ACTIVE)
+                            .all())
+            for item in active_items:
+                other = item.medication
+                if other is None:
+                    continue
+                if other.id == medication_id or not self._med_key(other).isdisjoint(med_key):
+                    msg = f"Patient already has an active prescription for {other.generic_name}"
+                elif med.drug_class and other.drug_class == med.drug_class:
+                    msg = (f"Patient already taking {other.generic_name} "
                            f"({med.drug_class})")
+                else:
+                    continue
                 warnings.append({
                     "severity": "moderate",
                     "type": "duplicate_therapy",
                     "message": msg,
                 })
 
-            # Drug-drug interactions with current actives
-            active_med_ids = {
-                item.medication_id for item in
-                session.query(PrescriptionItem).join(Prescription).filter(
-                    Prescription.patient_id == patient_id,
-                    Prescription.status == PrescriptionStatus.ACTIVE,
-                ).all()
-            }
-            if active_med_ids:
-                ints = session.query(MedicationInteraction).filter(
-                    ((MedicationInteraction.medication_a_id == medication_id)
-                     & (MedicationInteraction.medication_b_id.in_(active_med_ids)))
-                    | ((MedicationInteraction.medication_b_id == medication_id)
-                       & (MedicationInteraction.medication_a_id.in_(active_med_ids)))
-                ).all()
-                for i in ints:
-                    warnings.append({
-                        "severity": i.severity.value if i.severity else "unknown",
-                        "type": "drug_interaction",
-                        "message": i.description or "drug-drug interaction",
-                    })
+            # Drug-drug interactions with current actives, matched by
+            # active ingredient so every brand / NDC package of a drug warns.
+            active_meds = {item.medication_id: item.medication
+                           for item in active_items if item.medication is not None}
+            if active_meds:
+                rules = self._interaction_rules(session)
+                seen = set()
+                for other in active_meds.values():
+                    for r in self._rules_between(rules, med_key, self._med_key(other)):
+                        i = r["rule"]
+                        if i.id in seen:
+                            continue
+                        seen.add(i.id)
+                        warnings.append({
+                            "severity": i.severity.value if i.severity else "unknown",
+                            "type": "drug_interaction",
+                            "message": i.description or "drug-drug interaction",
+                        })
 
             return {
                 "medication": {
